@@ -6,13 +6,6 @@
 [![Image Size](https://img.shields.io/badge/Image%20Size-~20%20MB-success)](https://hub.docker.com/r/uniextra/movistar-webdav-proxy)
 [![RAM Usage](https://img.shields.io/badge/RAM%20Usage-~6.5%20MB-success)](https://hub.docker.com/r/uniextra/movistar-webdav-proxy)
 
-> [!CAUTION]
-> **Uso desaconsejado temporalmente (Softban de Movistar / O2):** Actualmente **no recomendamos utilizar la aplicación** hasta nuevo aviso, ya que Movistar / O2 Cloud están aplicando restricciones (*softban*, errores `MED-1000` en subidas y avisos por correo) a cuentas que realizan subidas mediante métodos no oficiales. Haremos seguimiento de la incidencia en el issue [#86](https://github.com/uniextra/MovistarWebDAVProxy/issues/86).
-
-<p align="center">
-  <img src="docs/o2-softban-notice.png" alt="Aviso de O2 Cloud por actividad inusual" width="420">
-</p>
-
 > [!WARNING]
 > **Proyecto en desarrollo activo:** Este proyecto evoluciona de forma constante para mejorar la estabilidad y la compatibilidad con Movistar/O2 Cloud. Revisa el [CHANGELOG.md](CHANGELOG.md) y la documentación antes de actualizar.
 
