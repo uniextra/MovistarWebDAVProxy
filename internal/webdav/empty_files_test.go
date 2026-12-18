@@ -26,9 +26,6 @@ var lastUploadDataID string
 
 func setupTestWebDAVServerWithDB(t *testing.T) (*Server, *cache.MetadataStore, string, func()) {
 	t.Helper()
-	// Estas pruebas son de la emulación de vacíos (SQLite + manifiesto); los vacíos
-	// reales en la nube se prueban en empty_files_real_test.go.
-	t.Setenv("WEBDAV_REAL_EMPTY_FILES", "false")
 
 	var ms *cache.MetadataStore // la «nube» del simulador lista lo que hay en la base
 	var uploadsCount atomic.Int32
@@ -206,12 +203,9 @@ func TestVirtualEmptyFiles_Lifecycle(t *testing.T) {
 	srv, ms, _, cleanup := setupTestWebDAVServerWithDB(t)
 	defer cleanup()
 
-	// 1. PUT archivo de 0 bytes
-	putReq := httptest.NewRequest("PUT", "/Backups/empty.txt", bytes.NewReader([]byte{}))
-	putRec := httptest.NewRecorder()
-	srv.ServeHTTP(putRec, putReq)
-	if putRec.Code != http.StatusCreated && putRec.Code != http.StatusOK && putRec.Code != http.StatusNoContent {
-		t.Fatalf("PUT 0-byte file failed: %d, body: %s", putRec.Code, putRec.Body.String())
+	// 1. Sembrar entrada virtual heredada en SQLite (p. ej. cargada de un manifiesto legado)
+	if err := ms.UpsertVirtualEmptyFile(200, "empty.txt", "20260101T000000Z"); err != nil {
+		t.Fatalf("UpsertVirtualEmptyFile failed: %v", err)
 	}
 
 	// 2. Verificar que se guardó en SQLite como virtual empty file
@@ -296,12 +290,9 @@ func TestVirtualEmptyFiles_OverwriteTransition(t *testing.T) {
 	srv, ms, _, cleanup := setupTestWebDAVServerWithDB(t)
 	defer cleanup()
 
-	// 1. Subir archivo de 0 bytes
-	putEmpty := httptest.NewRequest("PUT", "/Backups/file.bin", bytes.NewReader([]byte{}))
-	recEmpty := httptest.NewRecorder()
-	srv.ServeHTTP(recEmpty, putEmpty)
-	if recEmpty.Code != http.StatusCreated && recEmpty.Code != http.StatusOK && recEmpty.Code != http.StatusNoContent {
-		t.Fatalf("Initial empty PUT failed: %d", recEmpty.Code)
+	// 1. Entrada virtual heredada de 0 bytes en SQLite
+	if err := ms.UpsertVirtualEmptyFile(200, "file.bin", "20260101T000000Z"); err != nil {
+		t.Fatalf("UpsertVirtualEmptyFile failed: %v", err)
 	}
 	if vf, _ := ms.GetVirtualEmptyFile(200, "file.bin"); vf == nil {
 		t.Fatalf("Expected virtual empty file in SQLite")
@@ -327,15 +318,18 @@ func TestVirtualEmptyFiles_OverwriteTransition(t *testing.T) {
 		t.Fatalf("Virtual empty file was NOT deleted after non-empty overwrite")
 	}
 
-	// 3. Sobrescribir de nuevo con 0 bytes
+	// 3. Sobrescribir de nuevo con 0 bytes: se sube como archivo real vacío, sin volver a emular
 	putEmptyAgain := httptest.NewRequest("PUT", "/Backups/file.bin", bytes.NewReader([]byte{}))
 	recEmptyAgain := httptest.NewRecorder()
 	srv.ServeHTTP(recEmptyAgain, putEmptyAgain)
 	if recEmptyAgain.Code != http.StatusCreated && recEmptyAgain.Code != http.StatusOK && recEmptyAgain.Code != http.StatusNoContent {
 		t.Fatalf("Empty overwrite again PUT failed: %d", recEmptyAgain.Code)
 	}
-	if vf, _ := ms.GetVirtualEmptyFile(200, "file.bin"); vf == nil {
-		t.Fatalf("Expected virtual empty file re-created in SQLite")
+	if vf, _ := ms.GetVirtualEmptyFile(200, "file.bin"); vf != nil {
+		t.Fatalf("Expected no virtual empty file re-created in SQLite, got %+v", vf)
+	}
+	if m, _ := ms.GetMediaByFolderAndName(200, "file.bin"); m == nil || m.Size != 0 {
+		t.Fatalf("Expected real 0-byte file in SQLite after empty overwrite, got %+v", m)
 	}
 }
 

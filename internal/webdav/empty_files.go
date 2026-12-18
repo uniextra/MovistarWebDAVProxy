@@ -179,15 +179,50 @@ func (efm *EmptyFileManager) SaveManifest() {
 		return
 	}
 
-	// 1. Locate or create root folder
+	// 1. Locate root folder
 	root, err := ms.GetRootFolder()
 	if err != nil || root == nil {
 		logger.Log("[EmptyFiles] ⚠️ No se encontró carpeta raíz para persistir manifiesto")
 		return
 	}
 
-	// 2. Locate or create .movistar-webdav-proxy folder
-	folder, err := ms.GetFolderByParentAndName(root.ID, ProxyInternalDir)
+	// 2. Locate .movistar-webdav-proxy folder
+	folder, _ := ms.GetFolderByParentAndName(root.ID, ProxyInternalDir)
+
+	if len(manifest.Files) == 0 {
+		if folder != nil {
+			existingMedia, _ := ms.GetMediaByFolderAndName(folder.ID, ManifestFileName)
+			if existingMedia != nil && existingMedia.ID != "" {
+				if err := efm.mfs.client.DeleteFile(existingMedia.ID, ManifestFileName); err != nil {
+					retry := config.EmptyManifestRetryWait()
+					logger.Log("[EmptyFiles] ⚠️ Error eliminando manifiesto vacío en SAPI: %v (se reintenta en %s)", err, retry)
+					time.AfterFunc(retry, efm.ScheduleSave)
+					return
+				}
+				_ = ms.DeleteMedia(existingMedia.ID)
+			}
+			remMedia, errM := ms.ListMediaInFolder(folder.ID)
+			remSubs, errS := ms.ListSubfolders(folder.ID)
+			if errM == nil && errS == nil && len(remMedia) == 0 && len(remSubs) == 0 {
+				if err := efm.mfs.client.DeleteFolder(folder.ID, false); err != nil {
+					logger.Log("[EmptyFiles] ⚠️ No se pudo eliminar carpeta '%s': %v", ProxyInternalDir, err)
+				} else {
+					_ = ms.DeleteFolder(folder.ID)
+				}
+			}
+			logger.Log("[EmptyFiles] 🧹 Manifiesto vacío eliminado de la nube")
+		}
+		_ = ms.SetSyncState(emptyFilesCloudKey, "")
+		efm.mu.Lock()
+		clean := !efm.pending
+		efm.mu.Unlock()
+		if clean {
+			_ = ms.SetSyncState(emptyFilesDirtyKey, "0")
+		}
+		return
+	}
+
+	// 3. Create .movistar-webdav-proxy folder if missing
 	var folderID int64
 	if folder != nil {
 		folderID = folder.ID
@@ -202,14 +237,14 @@ func (efm *EmptyFileManager) SaveManifest() {
 		_ = ms.UpsertFolder(*createdFolder)
 	}
 
-	// 3. Check if empty-files.json already exists in folder
+	// 4. Check if empty-files.json already exists in folder
 	existingMedia, _ := ms.GetMediaByFolderAndName(folderID, ManifestFileName)
 	var existingID string
 	if existingMedia != nil {
 		existingID = existingMedia.ID
 	}
 
-	// 4. Si en la nube ya está este mismo manifiesto, no hay nada que subir.
+	// 5. Si en la nube ya está este mismo manifiesto, no hay nada que subir.
 	if existingID != "" {
 		if prev, _ := ms.GetSyncState(emptyFilesCloudKey); prev == manifestFingerprint(existingID, data) {
 			efm.mu.Lock()
@@ -222,7 +257,7 @@ func (efm *EmptyFileManager) SaveManifest() {
 		}
 	}
 
-	// 5. Upload manifest to SAPI
+	// 6. Upload manifest to SAPI
 	now := time.Now()
 	uploaded, err := efm.mfs.client.UploadFileToFolder(
 		ManifestFileName,
@@ -379,14 +414,16 @@ func (efm *EmptyFileManager) BootstrapLoad() {
 	case skippedEphemeral:
 		logger.Log("[EmptyFiles] 🧹 Descartados archivos efímeros (locks/estados transitorios) del manifiesto; reescribiendo limpio...")
 		efm.ScheduleSave()
+	case loadedCount == 0:
+		efm.ScheduleSave()
 	}
 }
 
-// startMigration: con los vacíos de verdad (MovistarFS.realEmptyFiles), los que siguen
-// emulados (creados antes de activarlo, o cargados del manifiesto de la nube) se suben
-// a la nube una vez resuelto el manifiesto en este arranque. Va en segundo plano.
+// startMigration: los vacíos que siguen emulados (creados antes o cargados del
+// manifiesto legado de la nube) se suben a la nube una vez resuelto el manifiesto
+// en este arranque. Va en segundo plano.
 func (efm *EmptyFileManager) startMigration() {
-	if !efm.bootstrapped.Load() || !efm.mfs.realEmptyFiles() {
+	if !efm.bootstrapped.Load() {
 		return
 	}
 	if !efm.migrating.CompareAndSwap(false, true) {
