@@ -704,12 +704,6 @@ func (mfs *MovistarFS) SetMetadataStore(ms *cache.MetadataStore) {
 	}
 }
 
-// realEmptyFiles: los archivos de 0 bytes se suben de verdad a la nube
-// (config.RealEmptyFiles), salvo en el modo web, que no usa la subida de la app.
-func (mfs *MovistarFS) realEmptyFiles() bool {
-	return config.RealEmptyFiles() && mfs != nil && mfs.client != nil && !mfs.client.WebMode()
-}
-
 // BootstrapEmptyFiles carga desde la nube el manifiesto de archivos vacíos emulados hacia SQLite.
 func (mfs *MovistarFS) BootstrapEmptyFiles() {
 	if mfs == nil || mfs.emptyFileManager == nil {
@@ -2080,12 +2074,15 @@ func (mfs *MovistarFS) RemoveAll(ctx context.Context, name string) (err error) {
 			}
 		}
 		if ms := mfs.MetadataStore(); ms != nil {
+			vfiles, _ := ms.ListVirtualEmptyFilesInFolder(folderInfo.ID)
 			logMetaErr("DeleteFolder", ms.DeleteFolder(folderInfo.ID))
-			logMetaErr("DeleteVirtualEmptyFilesInFolder", ms.DeleteVirtualEmptyFilesInFolder(folderInfo.ID))
-			logMetaErr("UpdateFolderModificationDate", ms.UpdateFolderModificationDate(folderInfo.ParentID, time.Now().UTC().Format("20060102T150405Z")))
-			if !isControlOrLockFile(cleanPath) && mfs.emptyFileManager != nil {
-				mfs.emptyFileManager.ScheduleSave()
+			if len(vfiles) > 0 {
+				logMetaErr("DeleteVirtualEmptyFilesInFolder", ms.DeleteVirtualEmptyFilesInFolder(folderInfo.ID))
+				if !isControlOrLockFile(cleanPath) && mfs.emptyFileManager != nil {
+					mfs.emptyFileManager.ScheduleSave()
+				}
 			}
+			logMetaErr("UpdateFolderModificationDate", ms.UpdateFolderModificationDate(folderInfo.ParentID, time.Now().UTC().Format("20060102T150405Z")))
 		}
 		mfs.cacheMu.Lock()
 		delete(mfs.createdFolders, pathKey)
@@ -3288,9 +3285,8 @@ func (w *WebDAVFileWriter) Close() error {
 	}
 
 	// Se emulan en SQLite y memoria, sin subir a la nube: los archivos en carpetas
-	// virtuales heredadas, los vacíos de bloqueo y control (viven segundos) y, si no se
-	// suben los vacíos de verdad (realEmptyFiles), todos los de 0 bytes.
-	if w.parentFolderID < 0 || (w.size == 0 && (isControlOrLockFile(w.path) || !w.mfs.realEmptyFiles())) {
+	// virtuales heredadas y los vacíos de bloqueo y control (viven segundos).
+	if w.parentFolderID < 0 || (w.size == 0 && isControlOrLockFile(w.path)) {
 		w.cleanupTemp()
 		now := time.Now()
 		modTime := now
@@ -3507,9 +3503,11 @@ func (w *WebDAVFileWriter) Close() error {
 	w.mfs.cacheMu.Unlock()
 
 	if ms := w.mfs.MetadataStore(); ms != nil && media != nil {
-		_ = ms.DeleteVirtualEmptyFile(w.parentFolderID, w.name)
-		if !isControlOrLockFile(w.path) && w.mfs.emptyFileManager != nil {
-			w.mfs.emptyFileManager.ScheduleSave()
+		if vf, _ := ms.GetVirtualEmptyFile(w.parentFolderID, w.name); vf != nil {
+			_ = ms.DeleteVirtualEmptyFile(w.parentFolderID, w.name)
+			if !isControlOrLockFile(w.path) && w.mfs.emptyFileManager != nil {
+				w.mfs.emptyFileManager.ScheduleSave()
+			}
 		}
 		logMetaErr("UpsertMedia", ms.UpsertMedia(*media))
 		if w.parentFolderID > 0 {
@@ -4012,11 +4010,7 @@ func (mfs *MovistarFS) autoHealHyperBackupWriter(dirPath string, folderID int64,
 	}
 
 	if healed && mfs.emptyFileManager != nil {
-		if mfs.realEmptyFiles() {
-			mfs.emptyFileManager.startMigration() // se sube a la nube como cualquier vacío
-		} else {
-			mfs.emptyFileManager.ScheduleSave()
-		}
+		mfs.emptyFileManager.startMigration() // se sube a la nube como cualquier vacío
 	}
 	return vFiles
 }
