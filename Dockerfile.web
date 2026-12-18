@@ -3,7 +3,7 @@
 # aparte (varios cientos de MB por Chromium); la normal (Dockerfile) no cambia.
 #
 #   docker build -f Dockerfile.web -t movistar-webdav-proxy:web .
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27.5-alpine3.25 AS builder
 
 WORKDIR /src
 
