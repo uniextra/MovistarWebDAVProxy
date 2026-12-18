@@ -17,7 +17,6 @@ import (
 // La primera sincronización periódica buena los carga, y las siguientes no vuelven a
 // descargar el manifiesto.
 func TestBootstrapEmptyFilesIfPending(t *testing.T) {
-	t.Setenv("WEBDAV_REAL_EMPTY_FILES", "false")
 	manifestJSON := `{"version":1,"files":[{"path":"/Backups/Control/@writer/v1.cformat","mod_time":"20261116T200000Z"}]}`
 
 	var descargas atomic.Int32
