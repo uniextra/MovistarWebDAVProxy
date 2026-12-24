@@ -4,6 +4,11 @@ Todos los cambios notables en **Movistar / O2 Cloud WebDAV Proxy** se documentan
 
 ## [Sin publicar]
 
+### 🖥️ Panel web
+- **Mostrar y copiar las credenciales WebDAV:** los botones llamaban a funciones que no existían (`copyDav is not defined`). La contraseña solo se envía al pulsar «Mostrar» o «Copiar», y solo si el panel pide contraseña.
+- **Límite de subida:** campo numérico en MB/s (antes, `20` sin la «M» se tomaba como 20 bytes por segundo), con el límite activo resaltado.
+- «Sin copia en curso» pasa a «Sin actividad».
+
 ### 🌐 Sesión web (`internal/webclient`)
 - **`/web-relogin/`:** nuevo inicio de sesión en un contexto aislado del navegador, sin cerrar el actual ni cortar las transferencias. La sesión nueva se comprueba con SAPI antes de adoptarla.
 - **La `PLC` («No cerrar sesión») nunca se borra tras renovaciones fallidas:** se reintenta cada 10 minutos.
