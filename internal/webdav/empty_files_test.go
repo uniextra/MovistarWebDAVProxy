@@ -117,7 +117,7 @@ func setupTestWebDAVServerWithDB(t *testing.T) (*Server, *cache.MetadataStore, s
 		case p == "/sapi/media" && action == "get":
 			var q struct {
 				Data struct {
-					IDs []string `json:"ids"`
+					IDs idsConsulta `json:"ids"`
 				} `json:"data"`
 			}
 			b, _ := io.ReadAll(r.Body)

@@ -4,6 +4,14 @@ Todos los cambios notables en **Movistar / O2 Cloud WebDAV Proxy** se documentan
 
 ## [Sin publicar]
 
+### 🖥️ Perfil `desktop`: consultas como la app oficial (`internal/sapi`, `internal/auth`)
+- Comparado con el ejecutable de Movistar Cloud 32.1.3 para macOS. Solo cambia donde se habla como la app (`SAPI_OFFICIAL_CLIENT`); el perfil `browser` y el modo web envían lo mismo que antes.
+- **Archivos por ID:** sin `origin=omh,dropbox`, con los campos de la app y los ID como números.
+- **JSON:** `Content-Type: application/json`, sin `;charset=UTF-8`, al consultar archivos y carpetas por ID y el estado de validación.
+- **Login:** `Content-Type` de formulario y `Connection: Keep-Alive`.
+- **Reanudar una descarga:** rango cerrado (`bytes=10-99`) cuando se conoce el tamaño.
+- **Reintento tras renovar la sesión:** la URL conserva el orden y las comas; solo cambia la `validationkey`.
+
 ### 🌐 Sesión web (`internal/webclient`)
 - **`/web-relogin/`:** nuevo inicio de sesión en un contexto aislado del navegador, sin cerrar el actual ni cortar las transferencias. La sesión nueva se comprueba con SAPI antes de adoptarla.
 - **La `PLC` («No cerrar sesión») nunca se borra tras renovaciones fallidas:** se reintenta cada 10 minutos.

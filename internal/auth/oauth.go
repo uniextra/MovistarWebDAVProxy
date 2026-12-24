@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"movistar-webdav-proxy/internal/config"
 )
 
 const (
@@ -684,6 +686,12 @@ func sapiLoginOAuthRequest(client *http.Client, sapiBaseURL, authorization, user
 		// Como el cliente oficial: sin Referer, X-Requested-With ni X-devicename.
 		req.Header.Set("Accept-Language", DesktopAcceptLanguage)
 		req.Header.Set("x-request-id", NewRequestID())
+		if config.OfficialClient() {
+			// La app manda en el login (un GET sin cuerpo) el content-type de formulario
+			// y, como en el resto de peticiones, Connection: Keep-Alive.
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+			req.Header.Set("Connection", "Keep-Alive")
+		}
 		if deviceID != "" {
 			req.Header.Set("X-deviceid", SanitizeDeviceID(deviceID))
 		}

@@ -235,7 +235,7 @@ func (c *Client) GetFoldersByIDs(ids []int64) ([]FolderItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create get folders request: %w", err)
 		}
-		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+		req.Header.Set("Content-Type", c.jsonContentType())
 
 		resp, err := c.DoRequest(req)
 		if err != nil {
@@ -272,14 +272,14 @@ func (c *Client) GetFoldersByIDs(ids []int64) ([]FolderItem, error) {
 }
 
 // GetMediaByIDs fetches full metadata for the specified media IDs using batching of 1,000 IDs
-// via POST /sapi/media?action=get&origin=omh,dropbox with fields ["name", "url", "creationdate", "modificationdate", "size", "etag", "folderid"].
+// via POST /sapi/media?action=get (see mediaByIDsURL) with fields ["name", "url", "creationdate", "modificationdate", "size", "etag", "folderid"].
 func (c *Client) GetMediaByIDs(ids []int64) ([]MediaItem, error) {
 	if len(ids) == 0 {
 		return []MediaItem{}, nil
 	}
 
 	var allMedia []MediaItem
-	u := fmt.Sprintf("%s/media?action=get&origin=omh,dropbox", c.baseURL)
+	u := c.mediaByIDsURL()
 
 	fields := []string{"name", "url", "creationdate", "modificationdate", "size", "etag", "folderid"}
 
@@ -306,7 +306,7 @@ func (c *Client) GetMediaByIDs(ids []int64) ([]MediaItem, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create get media request: %w", err)
 		}
-		req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+		req.Header.Set("Content-Type", c.jsonContentType())
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

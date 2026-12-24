@@ -555,6 +555,10 @@ func (c *Client) replaceValidationKey(rawURL string) string {
 	if vk == "" || err != nil {
 		return rawURL
 	}
+	if c.officialClient() {
+		parsed.RawQuery = replaceQueryParam(parsed.RawQuery, "validationkey", vk)
+		return parsed.String()
+	}
 	q := parsed.Query()
 	q.Set("validationkey", vk)
 	parsed.RawQuery = q.Encode()
@@ -1682,19 +1686,21 @@ func (c *Client) RenewDownloadURLs(ids []string) error {
 // getMediaByIDs consulta varios archivos en una sola llamada (la web pide así las
 // URL de descarga).
 func (c *Client) getMediaByIDs(ids []string) ([]MediaItem, error) {
-	u := fmt.Sprintf("%s/media?action=get&origin=omh,dropbox", c.baseURL)
-	payload := map[string]interface{}{
-		"data": map[string]interface{}{
-			"ids":    ids,
-			"fields": []string{"name", "size", "url", "etag", "folderid", "modificationdate"},
-		},
+	u := c.mediaByIDsURL()
+	data := map[string]interface{}{
+		"ids":    ids,
+		"fields": []string{"name", "size", "url", "etag", "folderid", "modificationdate"},
 	}
+	if c.officialClient() {
+		data = officialMediaByIDsData(ids)
+	}
+	payload := map[string]interface{}{"data": data}
 	bodyBytes, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", u, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("Content-Type", c.jsonContentType())
 
 	resp, err := c.DoRequest(req)
 	if err != nil {
@@ -2084,7 +2090,7 @@ func (c *Client) mediaValidationStatus(mediaID string, folderID int64) (string, 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("Content-Type", c.jsonContentType())
 	resp, err := c.DoRequest(req)
 	if err != nil {
 		return "", err
@@ -2825,7 +2831,7 @@ func (c *Client) downloadRange(item MediaItem, offset int64) (io.ReadCloser, err
 	}
 
 	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		req.Header.Set("Range", c.downloadRangeHeader(offset, item.Size))
 	}
 
 	resp, err := c.DoRequest(req)
