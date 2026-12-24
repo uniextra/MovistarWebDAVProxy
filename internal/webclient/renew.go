@@ -24,7 +24,13 @@ const (
 
 	defaultRenewBefore = time.Hour
 	renewRetryAfter    = 10 * time.Minute
-	renewWait          = 60 * time.Second // una máquina pequeña tarda más en cargar la web
+	// renewRetryDown: con la sesión ya caída (401) cada minuto sin ella son descargas
+	// con 403, así que se reintenta mucho antes que en la renovación preventiva.
+	renewRetryDown = time.Minute
+	// defaultRenewWait: lo que se espera a que la web reentre con la PLC. En la Pi,
+	// con la copia subiendo, 60 s no siempre bastaban y la renovación se daba por
+	// fallida aunque acabara entrando poco después (WEB_SESSION_RENEW_WAIT).
+	defaultRenewWait = 2 * time.Minute
 	// renewMaxFails: tras estos fallos seguidos se avisa de que hay que volver a entrar.
 	// La PLC no se borra nunca sola: un corte de internet o Movistar caído un rato no
 	// la invalida, y se sigue reintentando cada renewRetryAfter. Si de verdad dejó de
@@ -42,13 +48,28 @@ func renewBefore() time.Duration {
 	return defaultRenewBefore
 }
 
+// renewFirstCheck: primera revisión de la sesión tras arrancar (deja cargar la web).
+const renewFirstCheck = 15 * time.Second
+
+// renewTimeout es el plazo total de una renovación: la espera a que la web reentre
+// más un minuto para borrar la cookie, recargar la web y comprobar con SAPI.
+func renewTimeout() time.Duration { return renewWait() + time.Minute }
+
+// renewWait es cuánto se espera a que la web reentre (WEB_SESSION_RENEW_WAIT, p. ej. "3m").
+func renewWait() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("WEB_SESSION_RENEW_WAIT")); err == nil && d > 0 {
+		return d
+	}
+	return defaultRenewWait
+}
+
 // shouldRenew decide si toca renovar: hay PLC, se conoce la caducidad, falta
-// menos del margen y no se ha intentado hace poco.
-func shouldRenew(now, expires, lastTry time.Time, remember bool, before time.Duration) bool {
+// menos del margen y no se ha intentado en el último retry.
+func shouldRenew(now, expires, lastTry time.Time, remember bool, before, retry time.Duration) bool {
 	if !remember || expires.IsZero() {
 		return false
 	}
-	if !lastTry.IsZero() && now.Sub(lastTry) < renewRetryAfter {
+	if !lastTry.IsZero() && now.Sub(lastTry) < retry {
 		return false
 	}
 	return expires.Sub(now) < before
@@ -58,11 +79,23 @@ func shouldRenew(now, expires, lastTry time.Time, remember bool, before time.Dur
 // sesión deja de valer (401) aunque la cookie JSESSIONID aún no haya caducado:
 // Movistar puede invalidarla antes de tiempo en el servidor, y la PLC sirve igual
 // para reentrar. Sin esto el proxy se quedaba en «no iniciada» hasta un login manual.
+// Con la sesión caída se reintenta cada renewRetryDown, no cada renewRetryAfter.
 func renewDue(now, expires, lastTry time.Time, remember, loggedIn bool, before time.Duration) bool {
+	retry := renewRetryAfter
 	if !loggedIn && remember {
 		expires = now
+		retry = renewRetryDown
 	}
-	return shouldRenew(now, expires, lastTry, remember, before)
+	return shouldRenew(now, expires, lastTry, remember, before, retry)
+}
+
+// Kick pide a renewLoop que mire la sesión ya, sin esperar a su minuto. Lo usan
+// las descargas cuando Movistar les responde 403. No bloquea.
+func (s *Session) Kick() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
 }
 
 // sessionCookies lee la caducidad de JSESSIONID y si existe la PLC.
@@ -99,10 +132,24 @@ func (s *Session) refreshCookieState() (expires time.Time, remember bool, err er
 	return
 }
 
-// renewLoop vigila la caducidad cada minuto y renueva a tiempo.
+// renewLoop vigila la caducidad cada minuto (o al recibir Kick) y renueva a tiempo.
+// La primera vuelta es a los renewFirstCheck: si el proxy arranca sin sesión
+// (p. ej. tras un reinicio) se intenta recuperar enseguida, no al minuto.
 func (s *Session) renewLoop() {
+	wait := renewFirstCheck
 	for {
-		time.Sleep(time.Minute)
+		select {
+		case <-time.After(wait):
+		case <-s.kick:
+			// Un 403 en una descarga: se confirma con SAPI si la sesión sigue viva
+			// (si no, CheckLogin la marca caída y renewDue renueva en esta vuelta).
+			if s.LoggedIn() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				s.CheckLogin(ctx)
+				cancel()
+			}
+		}
+		wait = time.Minute
 		expires, remember, err := s.refreshCookieState()
 		if err != nil {
 			continue
@@ -113,7 +160,9 @@ func (s *Session) renewLoop() {
 		if !renewDue(time.Now(), expires, lastTry, remember, s.LoggedIn(), renewBefore()) {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		// El plazo total tiene que pasar de renewWait: si fueran iguales (fallo del
+		// 27/11), cada intento se cortaba justo antes de comprobar que había entrado.
+		ctx, cancel := context.WithTimeout(context.Background(), renewTimeout())
 		if err := s.Renew(ctx); err != nil {
 			logger.Log("[WebSession] ❌ No se pudo renovar la sesión: %v", err)
 		}
@@ -146,11 +195,17 @@ func (s *Session) Renew(ctx context.Context) error {
 	if _, err := chromedp.Call(tab, network.DeleteCookies, network.DeleteCookiesParams{Name: sessionCookie, Domain: ".micloud.movistar.es", Path: "/"}); err != nil {
 		return fmt.Errorf("borrar %s: %w", sessionCookie, err)
 	}
-	if err := chromedp.Do(tab, chromedp.Navigate(PortalURL+"/")); err != nil {
-		return fmt.Errorf("recargar la web: %w", err)
+	// Con plazo: mientras dura la renovación ninguna otra llamada puede usar la
+	// pestaña, y una carga que no terminara lo dejaría todo parado. Si se agota, se
+	// sigue esperando a la cookie nueva igual: la página puede seguir cargando.
+	if err := s.volverAlPortal(tab); err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("recargar la web: %w", err)
+		}
+		logger.Log("[WebSession] ⏳ La web tarda en cargar al renovar; se sigue esperando a la sesión nueva.")
 	}
 
-	deadline := time.Now().Add(renewWait)
+	deadline := time.Now().Add(renewWait())
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
@@ -172,13 +227,14 @@ func (s *Session) Renew(ctx context.Context) error {
 		logger.Log("[WebSession] ✔ Sesión web renovada sin iniciar sesión; caduca %s.", expires.Local().Format("02/01 15:04"))
 		return nil
 	}
-	s.setLoggedIn(false)
+	// Aquí sí: se borró JSESSIONID para renovar y la web no ha vuelto a entrar.
+	s.setLoggedInPor(false, "la renovación no consiguió volver a entrar")
 	s.stateMu.Lock()
 	s.renewFails++
 	fails := s.renewFails
 	s.stateMu.Unlock()
 	if fails < renewMaxFails {
-		return fmt.Errorf("la web no reentró con la PLC (intento %d); se reintenta en %s sin borrar nada", fails, renewRetryAfter)
+		return fmt.Errorf("la web no reentró con la PLC (intento %d); se reintenta en %s sin borrar nada", fails, renewRetryDown)
 	}
-	return fmt.Errorf("la web no reentró con la PLC tras %d intentos seguidos; se sigue reintentando cada %s. Si la sesión dejó de valer, vuelve a entrar desde el panel en /web-relogin/", fails, renewRetryAfter)
+	return fmt.Errorf("la web no reentró con la PLC tras %d intentos seguidos; se sigue reintentando cada %s. Si la sesión dejó de valer, vuelve a entrar desde el panel en /web-relogin/", fails, renewRetryDown)
 }

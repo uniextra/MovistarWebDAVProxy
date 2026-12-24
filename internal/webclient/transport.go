@@ -82,7 +82,8 @@ func (t *Transport) upload(req *http.Request) (*http.Response, error) {
 	r.Header.Set("Referer", PortalURL+"/")
 	resp, err := t.base().RoundTrip(r)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
-		t.Session.setLoggedIn(false)
+		// Un 401 de upload.* no basta para dar la sesión por caída: se comprueba.
+		t.Session.Confirmar("401 en una subida")
 	}
 	return resp, err
 }

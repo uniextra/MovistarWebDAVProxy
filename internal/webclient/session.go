@@ -14,6 +14,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/network"
@@ -28,7 +29,10 @@ const PortalURL = "https://micloud.movistar.es"
 
 // sapiJS replica cómo la web llama a SAPI: cookies de sesión, validationkey en
 // la URL y cabecera X-deviceid "web-<huella>". El cuerpo viaja como texto.
-const sapiJS = `window.__sapi = async (method, path, body, ctype, deviceId) => {
+// Es una función que se define y se llama en la misma evaluación: antes se definía
+// window.__sapi en una y se llamaba en otra, y si la página se recargaba entre las
+// dos (03:12 del 4/12) la llamada fallaba con «window.__sapi is not a function».
+const sapiJS = `async (method, path, body, ctype, deviceId) => {
   const m = document.cookie.match(/validationKey=([^;]+)/);
   const vk = m ? decodeURIComponent(m[1]) : '';
   const sep = path.includes('?') ? '&' : '?';
@@ -36,7 +40,7 @@ const sapiJS = `window.__sapi = async (method, path, body, ctype, deviceId) => {
   if (body !== null) { opts.headers['Content-Type'] = ctype || 'application/json;charset=UTF-8'; opts.body = body; }
   const r = await fetch(path + (vk ? sep + 'validationkey=' + encodeURIComponent(vk) : ''), opts);
   return {status: r.status, ctype: r.headers.get('content-type') || '', body: await r.text()};
-}; true`
+}`
 
 // sapiCallTimeout es lo máximo que espera una llamada a SAPI desde la web.
 const sapiCallTimeout = 90 * time.Second
@@ -81,6 +85,22 @@ type Session struct {
 	renewFails   int // renovaciones fallidas seguidas (al llegar a renewMaxFails se avisa; nunca se borra la PLC)
 
 	re relogin // inicio de sesión aparte, sin cerrar el actual (relogin.go)
+
+	kick chan struct{} // Kick: despierta a renewLoop antes de su minuto
+
+	onLogin []func() // se llaman cuando la sesión pasa de caída a activa (OnLogin)
+
+	comprobando atomic.Bool // hay una comprobación de sesión en curso (Confirmar)
+
+	recarga recargaUnica // una sola vuelta al portal para todas las llamadas que fallan a la vez
+}
+
+// OnLogin registra f para cuando la sesión pase de caída a activa (renovada o
+// iniciada a mano). Lo usa el proxy para reanudar el WebDAV al momento.
+func (s *Session) OnLogin(f func()) {
+	s.stateMu.Lock()
+	s.onLogin = append(s.onLogin, f)
+	s.stateMu.Unlock()
 }
 
 // Response es la respuesta de una llamada a SAPI hecha desde la pestaña.
@@ -95,12 +115,13 @@ func NewSession(opts Options) (*Session, error) {
 	if err := os.MkdirAll(opts.ProfileDir, 0o700); err != nil {
 		return nil, err
 	}
-	s := &Session{opts: opts, deviceID: loadDeviceID(opts.ProfileDir), calls: make(chan struct{}, 2)}
+	s := &Session{opts: opts, deviceID: loadDeviceID(opts.ProfileDir), calls: make(chan struct{}, 2), kick: make(chan struct{}, 1)}
 	if err := s.start(); err != nil {
 		return nil, err
 	}
 	go s.watchLogin()
 	go s.renewLoop()
+	go s.vigilarPestana()
 	return s, nil
 }
 
@@ -224,12 +245,47 @@ func (s *Session) tab() (context.Context, error) {
 // Do ejecuta una llamada a SAPI desde la pestaña de la web. path es la ruta
 // (p. ej. "/sapi/media?action=get"); body es nil para peticiones sin cuerpo.
 func (s *Session) Do(ctx context.Context, method, path string, body []byte, contentType string) (*Response, error) {
-	select {
-	case s.calls <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	return s.do(ctx, method, path, body, contentType, false)
+}
+
+// accionSesion es lo que una respuesta de SAPI dice del estado de la sesión.
+type accionSesion int
+
+const (
+	sesionSinCambios accionSesion = iota
+	sesionActiva                  // la llamada funcionó: la sesión vale
+	sesionCaida                   // la comprobación de sesión recibió 401
+	sesionConfirmar               // otra llamada recibió 401: hay que comprobarlo
+)
+
+// accionPorRespuesta decide qué hacer con el estado de la sesión tras una llamada.
+// Solo un 401 a la propia comprobación de sesión la da por caída: un 401 suelto en
+// otra operación (Movistar lo devuelve a veces al crear carpetas o al subir) solo
+// pide comprobarla, y los errores (plazos agotados, Chromium ocupado) no dicen nada
+// de la sesión. Antes cualquiera de esos casos la marcaba caída unos segundos, y
+// mientras tanto se paraban las descargas y el panel decía que no había sesión.
+func accionPorRespuesta(status int, comprobacion bool) accionSesion {
+	switch {
+	case status == 401 && comprobacion:
+		return sesionCaida
+	case status == 401:
+		return sesionConfirmar
+	case status > 0 && status < 400:
+		return sesionActiva
 	}
-	defer func() { <-s.calls }()
+	return sesionSinCambios
+}
+
+func (s *Session) do(ctx context.Context, method, path string, body []byte, contentType string, comprobacion bool) (*Response, error) {
+	// La comprobación de sesión no espera turno detrás de las demás llamadas.
+	if !comprobacion {
+		select {
+		case s.calls <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { <-s.calls }()
+	}
 	s.renewMu.RLock()
 	defer s.renewMu.RUnlock()
 
@@ -237,11 +293,14 @@ func (s *Session) Do(ctx context.Context, method, path string, body []byte, cont
 	if err != nil {
 		return nil, err
 	}
+	inicio := time.Now()
 	resp, err := s.eval(tab, method, path, body, contentType)
 	if err != nil {
 		// La pestaña puede haber salido de micloud (p. ej. redirigida al login):
-		// se vuelve al portal y se reintenta una vez.
-		if nerr := chromedp.Do(tab, chromedp.Navigate(PortalURL+"/")); nerr != nil {
+		// se vuelve al portal y se reintenta una vez. Si otra llamada ya la ha
+		// recargado desde que empezó esta, no se recarga de nuevo: cada recarga
+		// aborta las llamadas en curso, que al fallar volvían a recargarla (12/12).
+		if nerr := s.recarga.hacer(inicio, func() error { return s.volverAlPortal(tab) }); nerr != nil {
 			return nil, err
 		}
 		resp, err = s.eval(tab, method, path, body, contentType)
@@ -249,24 +308,60 @@ func (s *Session) Do(ctx context.Context, method, path string, body []byte, cont
 			return nil, err
 		}
 	}
-	if resp.Status == 401 {
-		s.setLoggedIn(false)
-	} else if resp.Status < 400 {
+	switch accionPorRespuesta(resp.Status, comprobacion) {
+	case sesionCaida:
+		s.setLoggedInPor(false, "Movistar respondió 401 a la comprobación de sesión")
+	case sesionConfirmar:
+		s.Confirmar(fmt.Sprintf("401 en %s %s", method, rutaSinConsulta(path)))
+	case sesionActiva:
 		s.setLoggedIn(true)
 	}
 	return resp, nil
 }
 
-func (s *Session) eval(tab context.Context, method, path string, body []byte, contentType string) (*Response, error) {
-	if _, err := chromedp.Run(tab, chromedp.Evaluate[bool](sapiJS)); err != nil {
-		return nil, err
+func rutaSinConsulta(p string) string {
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		return p[:i]
 	}
+	return p
+}
+
+// Confirmar comprueba en segundo plano si la sesión sigue iniciada, tras un aviso
+// (un 401 en una subida o en otra llamada). Solo la da por caída si Movistar
+// responde 401 a la comprobación. No bloquea y no lanza dos comprobaciones a la vez.
+func (s *Session) Confirmar(motivo string) {
+	if !s.LoggedIn() || !s.comprobando.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.comprobando.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if !s.CheckLogin(ctx) {
+			logger.Log("[WebSession] 🔎 La comprobación tras «%s» confirma que no hay sesión.", motivo)
+		}
+	}()
+}
+
+// navegacionTimeout es lo máximo que espera la vuelta al portal antes de reintentar
+// una llamada. Sin plazo, una carga de la página que no terminaba dejaba la llamada
+// esperando para siempre: el 4/12 un renombrado se quedó así más de dos horas con
+// el archivo bloqueado, y rclone recibía 423 cada vez que lo volvía a intentar.
+const navegacionTimeout = 30 * time.Second
+
+func (s *Session) volverAlPortal(tab context.Context) error {
+	ctx, cancel := context.WithTimeout(tab, navegacionTimeout)
+	defer cancel()
+	return chromedp.Do(ctx, chromedp.Navigate(PortalURL+"/"))
+}
+
+func (s *Session) eval(tab context.Context, method, path string, body []byte, contentType string) (*Response, error) {
 	bodyJS := "null"
 	if body != nil {
 		b, _ := json.Marshal(string(body))
 		bodyJS = string(b)
 	}
-	expr := fmt.Sprintf("window.__sapi(%q, %q, %s, %q, %q)", method, path, bodyJS, contentType, s.deviceID)
+	expr := fmt.Sprintf("(%s)(%q, %q, %s, %q, %q)", sapiJS, method, path, bodyJS, contentType, s.deviceID)
 	// Con plazo: si la conexión de la web se queda muerta (p. ej. se fue el cable) la
 	// llamada no puede esperar para siempre (la web también corta a los 85 s).
 	ctx, cancel := context.WithTimeout(tab, sapiCallTimeout)
@@ -306,12 +401,17 @@ func (s *Session) Credentials(uploadURL string) (cookieHeader, validationKey str
 	return strings.Join(parts, "; "), validationKey, nil
 }
 
-// CheckLogin consulta a SAPI si la sesión sigue iniciada.
+// CheckLogin consulta a SAPI si la sesión sigue iniciada. Solo cambia el estado si
+// Movistar responde: 401 la da por caída y una respuesta correcta por activa. Si la
+// consulta no llega a hacerse (plazo agotado, Chromium ocupado), devuelve el último
+// estado conocido sin tocarlo. No espera turno detrás de subidas y escaneos: antes, con la cola llena, se agotaba el plazo
+// y eso bastaba para marcar la sesión como caída.
 func (s *Session) CheckLogin(ctx context.Context) bool {
-	r, err := s.Do(ctx, "GET", "/sapi/profile/role?action=get", nil, "")
-	ok := err == nil && r.Status == 200
-	s.setLoggedIn(ok)
-	return ok
+	r, err := s.do(ctx, "GET", "/sapi/profile/role?action=get", nil, "", true)
+	if err != nil {
+		return s.LoggedIn()
+	}
+	return r.Status == 200 || (r.Status != 401 && s.LoggedIn())
 }
 
 // LoggedIn devuelve el último estado conocido de la sesión.
@@ -321,14 +421,22 @@ func (s *Session) LoggedIn() bool {
 	return s.loggedIn
 }
 
-func (s *Session) setLoggedIn(v bool) {
+func (s *Session) setLoggedIn(v bool) { s.setLoggedInPor(v, "") }
+
+// setLoggedInPor cambia el estado de la sesión; motivo se anota en el registro
+// cuando pasa a caída, para saber qué la tiró.
+func (s *Session) setLoggedInPor(v bool, motivo string) {
 	s.stateMu.Lock()
 	if v && (!s.loggedIn || s.loginSince.IsZero()) {
 		s.loginSince = time.Now()
 	}
+	var avisar []func()
 	if s.loggedIn != v {
 		if v {
 			logger.Log("[WebSession] ✔ Sesión web de Movistar Cloud activa.")
+			avisar = append(avisar, s.onLogin...)
+		} else if motivo != "" {
+			logger.Log("[WebSession] ⚠️ Sesión web caducada o no iniciada (%s). Inicia sesión desde el panel.", motivo)
 		} else {
 			logger.Log("[WebSession] ⚠️ Sesión web caducada o no iniciada. Inicia sesión desde el panel.")
 		}
@@ -336,6 +444,9 @@ func (s *Session) setLoggedIn(v bool) {
 	s.loggedIn = v
 	s.checkedAt = time.Now()
 	s.stateMu.Unlock()
+	for _, f := range avisar {
+		go f()
+	}
 }
 
 // Status resume el estado de la sesión para el panel.

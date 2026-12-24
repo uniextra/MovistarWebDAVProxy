@@ -202,9 +202,25 @@ func main() {
 			config.GalleryDir(), config.GalleryLayout(), config.GalleryUpload(), config.GalleryDelete())
 	}
 	if !client.HasCredentials() {
-		webdavServer.SetRunning(false)
+		webdavServer.PauseNoSession()
 		logger.Log("[WebDAV] ⏸️ Proxy WebDAV pausado: esperando vinculación de cuenta en el panel web.")
 		startupWarnings = append(startupWarnings, "Proxy WebDAV pausado: esperando vinculación de cuenta en el panel web")
+	}
+	if webSess != nil {
+		// Sin sesión, las escrituras se rechazan con 503 en vez de lanzarlas contra
+		// Movistar para que fallen con 401 (los clientes reintentan solos).
+		webdavServer.SetSessionCheck(func() bool { return !webSess.LoggedIn() })
+		// Si se pausó solo por arrancar sin sesión, se reanuda en cuanto la sesión vuelve
+		// (renovada sola o iniciada a mano); una pausa desde el panel no se toca.
+		resume := func() {
+			if webdavServer.ResumeIfPausedNoSession() {
+				logger.Log("[WebDAV] ▶ Proxy reanudado: la sesión de Movistar ha vuelto.")
+			}
+		}
+		webSess.OnLogin(resume)
+		if webSess.LoggedIn() {
+			resume() // volvió justo antes de registrar el aviso
+		}
 	}
 
 	syncInterval := config.GetSyncInterval()
@@ -536,8 +552,10 @@ func runDeltaSync(ctx context.Context, client *sapi.Client, isRunning func() boo
 				timer.Reset(interval)
 				continue
 			}
+			// Con sesión web no hay tokens propios: su validez ya la ha comprobado
+			// IsSessionExpired. Sin esta salvedad no se sincronizaba nunca.
 			cfg := client.GetConfig()
-			if cfg.RefreshToken == "" && cfg.AccessToken == "" && cfg.ValidationKey == "" {
+			if !client.WebMode() && cfg.RefreshToken == "" && cfg.AccessToken == "" && cfg.ValidationKey == "" {
 				timer.Reset(interval)
 				continue
 			}
@@ -548,11 +566,7 @@ func runDeltaSync(ctx context.Context, client *sapi.Client, isRunning func() boo
 					changed, err := ms.SyncChanges(client, false)
 					if err != nil {
 						consecutiveFailures++
-						backoffFactor := 1 << consecutiveFailures
-						if backoffFactor > 15 {
-							backoffFactor = 15
-						}
-						nextInterval = interval * time.Duration(backoffFactor)
+						nextInterval = interval * time.Duration(webdav.SyncBackoffFactor(consecutiveFailures))
 						logger.Log("[DeltaSync] ⚠️ Sincronización periódica de metadatos falló: %v. Reintentando en %v (%d fallos consecutivos)", err, nextInterval, consecutiveFailures)
 					} else {
 						consecutiveFailures = 0

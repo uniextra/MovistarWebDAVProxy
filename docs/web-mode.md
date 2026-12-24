@@ -60,7 +60,8 @@ la `PLC` cambia en cada uso y, si dos peticiones la usaran a la vez, Movistar la
 anularía. Por la misma razón las subidas directas no la envían.
 
 El panel muestra cuándo caduca la sesión y si la renovación está activa. Si una
-renovación falla, se reintenta cada 10 minutos; la `PLC` nunca se borra por sí
+renovación falla, se reintenta cada 10 minutos, o cada minuto si la sesión ya ha
+caído (mientras tanto las escrituras reciben `503` y las descargas esperan un poco); la `PLC` nunca se borra por sí
 sola (solo al abrir a propósito `/web-login/`), así que un fallo pasajero de red o
 de Movistar no obliga a volver a entrar.
 
@@ -101,6 +102,8 @@ papelera.
 | `CHROME_PATH` | autodetectar (`/usr/bin/chromium` en la imagen) | Ejecutable de Chromium/Chrome. |
 | `CHROME_NO_SANDBOX` | `false` (`true` en la imagen) | Lanza Chromium sin sandbox (necesario como root en contenedores). |
 | `WEB_SESSION_RENEW_BEFORE` | `1h` | Margen antes de la caducidad de 24 h para renovar la sesión. |
+| `WEB_SESSION_RENEW_WAIT` | `2m` | Espera a que la web vuelva a entrar sola al renovar. En equipos lentos, p. ej. `3m`. |
+| `DOWNLOAD_SESSION_WAIT` | `90s` | Si Movistar rechaza una descarga (403) porque la sesión ha caído, espera máxima a que se renueve antes de dar error. `0`: no esperar. |
 | `WEB_TRASH_EMPTY_EVERY` | *(desactivado)* | Vaciado periódico de la papelera (p. ej. `6h`; mínimo `1m`). |
 | `WEBDAV_MAX_DOWNLOADS` | `1` (`4` en modo web) | Descargas simultáneas a la nube. |
 | `WEBDAV_MAX_UPLOADS` | `1` (`2` en modo web) | Subidas simultáneas a la nube. |
