@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"movistar-webdav-proxy/internal/auth"
@@ -261,6 +262,7 @@ func (m *MediaItem) UnmarshalJSON(data []byte) error {
 }
 
 type Client struct {
+	folderFieldsOff  atomic.Bool // O2 omite parentid si se piden fields (GetFoldersByIDs)
 	mu               sync.RWMutex
 	refreshMu        sync.Mutex
 	cfg              config.AccountConfig
@@ -555,6 +557,10 @@ func (c *Client) replaceValidationKey(rawURL string) string {
 	if vk == "" || err != nil {
 		return rawURL
 	}
+	if c.officialClient() {
+		parsed.RawQuery = replaceQueryParam(parsed.RawQuery, "validationkey", vk)
+		return parsed.String()
+	}
 	q := parsed.Query()
 	q.Set("validationkey", vk)
 	parsed.RawQuery = q.Encode()
@@ -697,7 +703,9 @@ func isLoopbackURL(raw string) bool {
 }
 
 func (c *Client) newSAPILoginClient(sapiBase, provider string) (*http.Client, string) {
-	if !isLoopbackURL(sapiBase) {
+	// La app solo carga clientoauth.html al vincular la cuenta (en su navegador), no en
+	// cada login.
+	if !c.officialClient() && !isLoopbackURL(sapiBase) {
 		if loginClient, primedJSess, err := auth.NewSAPILoginSession(provider); err == nil && loginClient != nil {
 			return loginClient, primedJSess
 		}
@@ -782,7 +790,9 @@ func (c *Client) refreshSessionInternal(forceOAuth bool) (bool, bool) {
 	if !forceOAuth && cfg.AccessToken != "" {
 		wasStaleLRD := cfg.LastRefreshDate > 1750000000000 && time.Since(time.UnixMilli(cfg.LastRefreshDate)) > 45*time.Minute
 		loginLRD := cfg.LastRefreshDate
-		if loginLRD <= 0 || wasStaleLRD {
+		official := c.officialClient() // fuera de c.mu: lo toma
+		// La app manda siempre la fecha real, aunque haya vencido (la renueva SAPI).
+		if loginLRD <= 0 || (wasStaleLRD && !official) {
 			loginLRD = time.Now().UnixMilli()
 		}
 		loginClient, primedJSess := c.newSAPILoginClient(sapiBase, cfg.Provider)
@@ -811,6 +821,9 @@ func (c *Client) refreshSessionInternal(forceOAuth bool) (bool, bool) {
 			} else if res.ResponseTime > 0 {
 				c.cfg.LastRefreshDate = res.ResponseTime
 			} else if wasStaleLRD || c.cfg.LastRefreshDate <= 0 {
+				if official {
+					loginLRD = time.Now().UnixMilli() // hora de la respuesta, como la app
+				}
 				c.cfg.LastRefreshDate = loginLRD
 			}
 			if res.RefreshedOAuth != nil {
@@ -1682,19 +1695,21 @@ func (c *Client) RenewDownloadURLs(ids []string) error {
 // getMediaByIDs consulta varios archivos en una sola llamada (la web pide así las
 // URL de descarga).
 func (c *Client) getMediaByIDs(ids []string) ([]MediaItem, error) {
-	u := fmt.Sprintf("%s/media?action=get&origin=omh,dropbox", c.baseURL)
-	payload := map[string]interface{}{
-		"data": map[string]interface{}{
-			"ids":    ids,
-			"fields": []string{"name", "size", "url", "etag", "folderid", "modificationdate"},
-		},
+	u := c.mediaByIDsURL()
+	data := map[string]interface{}{
+		"ids":    ids,
+		"fields": []string{"name", "size", "url", "etag", "folderid", "modificationdate"},
 	}
+	if c.officialClient() {
+		data = officialMediaByIDsData(ids)
+	}
+	payload := map[string]interface{}{"data": data}
 	bodyBytes, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", u, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("Content-Type", c.jsonContentType())
 
 	resp, err := c.DoRequest(req)
 	if err != nil {
@@ -1791,7 +1806,7 @@ func (c *Client) CreateFolder(name string, parentID int64) (*FolderItem, error) 
 			createdID = res.Data.Folders[0].ID
 		}
 	}
-	if createdID == 0 {
+	if createdID == 0 && !c.officialClient() { // la app no lista: sin ID es un error
 		subs, _ := c.ListAllSubfolders(parentID)
 		for _, f := range subs {
 			if strings.EqualFold(f.Name, name) {
@@ -2084,7 +2099,7 @@ func (c *Client) mediaValidationStatus(mediaID string, folderID int64) (string, 
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
+	req.Header.Set("Content-Type", c.jsonContentType())
 	resp, err := c.DoRequest(req)
 	if err != nil {
 		return "", err
@@ -2825,7 +2840,7 @@ func (c *Client) downloadRange(item MediaItem, offset int64) (io.ReadCloser, err
 	}
 
 	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		req.Header.Set("Range", c.downloadRangeHeader(offset, item.Size))
 	}
 
 	resp, err := c.DoRequest(req)

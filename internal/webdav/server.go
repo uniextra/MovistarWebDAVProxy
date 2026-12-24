@@ -534,6 +534,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 1a. Hablando como la app se responde con la base local: hasta tenerla, 503.
+	if s.rejectUntilInitialSync(lw, method) {
+		return
+	}
+
 	// 1b. Bloqueo del cortafuegos de O2 (waf_breaker.go): mientras dure la pausa, las
 	// escrituras que necesitan el servidor bloqueado se rechazan con 503 + Retry-After sin
 	// llamar a O2. Antes llegaban al cliente como 409/500 genéricos y rclone las reintentaba

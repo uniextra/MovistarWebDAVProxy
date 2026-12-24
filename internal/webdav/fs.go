@@ -405,6 +405,9 @@ type MovistarFS struct {
 	rootFolderIDCache atomic.Int64
 	sapiFallbackMu    sync.Mutex
 	sapiFallbackCD    map[int64]time.Time
+	officialSyncMu    sync.Mutex // última sincronización pedida por una búsqueda (listado_oficial.go)
+	officialSyncAt    time.Time
+	officialSyncErr   error
 
 	lastSyncTime    time.Time
 	nextSyncAllowed time.Time
@@ -1014,6 +1017,16 @@ func (mfs *MovistarFS) getSubfolders(parentID int64) ([]sapi.FolderItem, error) 
 		}
 		logMetaErr("ListSubfolders", err)
 	}
+	if oms := mfs.officialListing(); oms != nil {
+		if err := mfs.waitInitialSync(oms); err != nil {
+			return nil, err
+		}
+		subs, err := oms.ListSubfolders(parentID)
+		if err != nil {
+			return nil, err
+		}
+		return mfs.mergeCreatedFolders(parentID, subs), nil
+	}
 
 	mfs.cacheMu.RLock()
 	cached, ok := mfs.folderCache[parentID]
@@ -1148,6 +1161,12 @@ func (mfs *MovistarFS) getMedia(folderID int64) ([]sapi.MediaItem, error) {
 			return items, nil
 		}
 		logMetaErr("ListMediaInFolder", err)
+	}
+	if oms := mfs.officialListing(); oms != nil {
+		if err := mfs.waitInitialSync(oms); err != nil {
+			return nil, err
+		}
+		return oms.ListMediaInFolder(folderID)
 	}
 
 	mfs.cacheMu.RLock()
@@ -1589,7 +1608,15 @@ func (mfs *MovistarFS) resolvePathExact(rawPath string, allowSAPI bool) (folderI
 			}
 
 			// 5. Fallback to direct SAPI query with cooldown and write-through to SQLite
-			if allowSAPI {
+			if oms := mfs.officialListing(); oms != nil {
+				// Como la app: se piden los cambios, no el listado de la carpeta.
+				if err := mfs.waitInitialSync(oms); err != nil {
+					return nil, nil, false, err
+				}
+				if allowSAPI {
+					_ = mfs.syncOfficial(oms, false) // si falla, vale lo que haya en la base
+				}
+			} else if allowSAPI {
 				mfs.fallbackQuerySAPI(currentID, isLast)
 			}
 
@@ -3863,7 +3890,7 @@ func (mfs *MovistarFS) hyperBackupVersionFromConfig(writerDir string) (int64, bo
 	if err != nil || !isFolder || cfg == nil {
 		return 0, false
 	}
-	items, err := mfs.client.ListAllMediaInFolder(cfg.ID)
+	items, err := mfs.cloudMediaInFolder(cfg.ID)
 	if err != nil {
 		return 0, false
 	}
