@@ -27,12 +27,25 @@ func (c *Client) mediaByIDsURL() string {
 	return fmt.Sprintf("%s/media?action=get&origin=omh,dropbox", c.baseURL)
 }
 
+// officialItemFields: los campos que la app pide por ID, los mismos para archivos y carpetas.
+var officialItemFields = []string{"name", "url", "creationdate", "modificationdate", "size", "etag", "folderid"}
+
+// foldersWithoutParent indica si alguna carpeta que no es la raíz llega sin parentid.
+func foldersWithoutParent(folders []FolderItem) bool {
+	for _, f := range folders {
+		if f.ParentID == 0 && !f.Magic {
+			return true
+		}
+	}
+	return false
+}
+
 // officialMediaByIDsData: los mismos campos que la app, en su orden, y los ID como
 // números. Si alguno no es numérico se mandan todos como texto, como hasta ahora.
 func officialMediaByIDsData(ids []string) map[string]interface{} {
 	data := map[string]interface{}{
 		"ids":    ids,
-		"fields": []string{"name", "url", "creationdate", "modificationdate", "size", "etag", "folderid"},
+		"fields": officialItemFields,
 	}
 	nums := make([]int64, 0, len(ids))
 	for _, id := range ids {

@@ -442,14 +442,36 @@ func ExchangeCodeForTokens(code, verifier, provider string) (*OAuthTokens, error
 		data.Set("code_verifier", verifier)
 	}
 
-	req, err := http.NewRequest("POST", tokenURL, strings.NewReader(data.Encode()))
+	// La app de Movistar manda las claves solo en el cuerpo, en este orden. La de O2 no
+	// se ha podido comprobar: sigue con las dos formas.
+	likeApp := config.OfficialClient() && !strings.EqualFold(provider, "o2")
+	body := data.Encode()
+	if likeApp {
+		body = "grant_type=authorization_code&code=" + url.QueryEscape(code) +
+			"&redirect_uri=" + url.QueryEscape(redirectURI) +
+			"&client_id=" + url.QueryEscape(clientID) +
+			"&client_secret=" + url.QueryEscape(clientSecret)
+		if verifier != "" {
+			body += "&code_verifier=" + url.QueryEscape(verifier)
+		}
+	}
+
+	req, err := http.NewRequest("POST", tokenURL, strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 
-	basicAuth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", clientID, clientSecret)))
-	req.Header.Set("Authorization", "Basic "+basicAuth)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+	if likeApp {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Accept-Language", DesktopAcceptLanguage)
+		req.Header.Set("x-request-id", NewRequestID())
+		req.Header.Set("Connection", "Keep-Alive")
+	} else {
+		basicAuth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", clientID, clientSecret)))
+		req.Header.Set("Authorization", "Basic "+basicAuth)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+	}
 	req.Header.Set("User-Agent", getOAuthUserAgent())
 
 	resp, err := oauthHTTPClient.Do(req)

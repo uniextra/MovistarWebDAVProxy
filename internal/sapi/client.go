@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"movistar-webdav-proxy/internal/auth"
@@ -261,6 +262,7 @@ func (m *MediaItem) UnmarshalJSON(data []byte) error {
 }
 
 type Client struct {
+	folderFieldsOff  atomic.Bool // O2 omite parentid si se piden fields (GetFoldersByIDs)
 	mu               sync.RWMutex
 	refreshMu        sync.Mutex
 	cfg              config.AccountConfig
@@ -701,7 +703,9 @@ func isLoopbackURL(raw string) bool {
 }
 
 func (c *Client) newSAPILoginClient(sapiBase, provider string) (*http.Client, string) {
-	if !isLoopbackURL(sapiBase) {
+	// La app solo carga clientoauth.html al vincular la cuenta (en su navegador), no en
+	// cada login.
+	if !c.officialClient() && !isLoopbackURL(sapiBase) {
 		if loginClient, primedJSess, err := auth.NewSAPILoginSession(provider); err == nil && loginClient != nil {
 			return loginClient, primedJSess
 		}
@@ -786,7 +790,9 @@ func (c *Client) refreshSessionInternal(forceOAuth bool) (bool, bool) {
 	if !forceOAuth && cfg.AccessToken != "" {
 		wasStaleLRD := cfg.LastRefreshDate > 1750000000000 && time.Since(time.UnixMilli(cfg.LastRefreshDate)) > 45*time.Minute
 		loginLRD := cfg.LastRefreshDate
-		if loginLRD <= 0 || wasStaleLRD {
+		official := c.officialClient() // fuera de c.mu: lo toma
+		// La app manda siempre la fecha real, aunque haya vencido (la renueva SAPI).
+		if loginLRD <= 0 || (wasStaleLRD && !official) {
 			loginLRD = time.Now().UnixMilli()
 		}
 		loginClient, primedJSess := c.newSAPILoginClient(sapiBase, cfg.Provider)
@@ -815,6 +821,9 @@ func (c *Client) refreshSessionInternal(forceOAuth bool) (bool, bool) {
 			} else if res.ResponseTime > 0 {
 				c.cfg.LastRefreshDate = res.ResponseTime
 			} else if wasStaleLRD || c.cfg.LastRefreshDate <= 0 {
+				if official {
+					loginLRD = time.Now().UnixMilli() // hora de la respuesta, como la app
+				}
 				c.cfg.LastRefreshDate = loginLRD
 			}
 			if res.RefreshedOAuth != nil {
@@ -1797,7 +1806,7 @@ func (c *Client) CreateFolder(name string, parentID int64) (*FolderItem, error) 
 			createdID = res.Data.Folders[0].ID
 		}
 	}
-	if createdID == 0 {
+	if createdID == 0 && !c.officialClient() { // la app no lista: sin ID es un error
 		subs, _ := c.ListAllSubfolders(parentID)
 		for _, f := range subs {
 			if strings.EqualFold(f.Name, name) {

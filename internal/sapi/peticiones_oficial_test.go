@@ -1,7 +1,10 @@
 package sapi
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,7 +81,7 @@ func TestPeticionesComoLaApp(t *testing.T) {
 	compararPeticiones(t, map[string]peticion{
 		"sincronizar archivos": media,
 		"enlace de descarga":   media,
-		"carpetas":             {"/sapi/media/folder?action=get&validationkey=VK", "application/json", "Keep-Alive", "", `{"data":{"ids":[5]}}`},
+		"carpetas":             {"/sapi/media/folder?action=get&validationkey=VK", "application/json", "Keep-Alive", "", `{"data":{` + campos + `,"ids":[5]}}`},
 		"validación":           {"/sapi/media?action=get-validation-status&validationkey=VK", "application/json", "Keep-Alive", "", `{"data":{"ids":[{"folder_id":7,"id":5}]}}`},
 		"reanudar descarga":    {"/sapi/download/file?k=x&validationkey=F", "", "Keep-Alive", "bytes=10-99", ""},
 		"login":                {"/sapi/login/oauth?action=login&responsetime=true", "application/x-www-form-urlencoded; charset=UTF-8", "Keep-Alive", "", ""},
@@ -110,4 +113,60 @@ func TestPeticionesSinClienteOficialNoCambian(t *testing.T) {
 	t.Setenv("SAPI_CLIENT_PROFILE", "desktop")
 	t.Setenv("SAPI_OFFICIAL_CLIENT", "false")
 	compararPeticiones(t, peticionesDeSiempre("Keep-Alive"))
+}
+
+// Si O2 omite parentid al pedir fields, las carpetas se repiten sin ellos y ya no se
+// vuelven a pedir así: sin parentid acabarían colgando de la raíz.
+func TestCarpetasSinParentidSeRepitenSinFields(t *testing.T) {
+	t.Setenv("SAPI_CLIENT_PROFILE", "desktop")
+	var conFields, sinFields int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(b), "fields") {
+			conFields++
+			_, _ = io.WriteString(w, `{"data":{"folders":[{"id":5,"name":"a"}]}}`)
+			return
+		}
+		sinFields++
+		_, _ = io.WriteString(w, `{"data":{"folders":[{"id":5,"name":"a","parentid":1}]}}`)
+	}))
+	defer srv.Close()
+	c := newDesktopTestClient(t, srv.URL, time.Now().UnixMilli())
+	for range 2 {
+		got, err := c.GetFoldersByIDs([]int64{5})
+		if err != nil || len(got) != 1 || got[0].ParentID != 1 {
+			t.Fatalf("carpetas = %+v, %v", got, err)
+		}
+	}
+	if conFields != 1 || sinFields != 2 {
+		t.Errorf("con fields %d (esperado 1), sin fields %d (esperado 2)", conFields, sinFields)
+	}
+}
+
+// Renovar la sesión como la app: la fecha real aunque haya vencido, y la hora de la
+// respuesta como fecha nueva.
+func TestLoginOficialMandaLaFechaReal(t *testing.T) {
+	t.Setenv("SAPI_CLIENT_PROFILE", "desktop")
+	old := time.Now().Add(-2 * time.Hour).UnixMilli()
+	var sent float64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/sapi/login/oauth" {
+			t.Errorf("petición inesperada: %s", r.URL.Path)
+		}
+		sent, _ = decodeOAuthHeader(t, r.Header.Get("Authorization"))["lastrefreshdate"].(float64)
+		http.SetCookie(w, &http.Cookie{Name: "JSESSIONID", Value: "nueva", Path: "/"})
+		_, _ = io.WriteString(w, `{"data":{"validationkey":"VK2"}}`)
+	}))
+	defer srv.Close()
+	c := newDesktopTestClient(t, srv.URL, old)
+	if !c.RefreshSession() {
+		t.Fatal("RefreshSession = false")
+	}
+	if int64(sent) != old {
+		t.Errorf("fecha enviada %d, esperada la real %d", int64(sent), old)
+	}
+	if cfg := c.GetConfig(); cfg.JSessionID != "nueva" || time.Since(time.UnixMilli(cfg.LastRefreshDate)) > time.Minute {
+		t.Errorf("sesión no renovada: fecha %d", cfg.LastRefreshDate)
+	}
 }

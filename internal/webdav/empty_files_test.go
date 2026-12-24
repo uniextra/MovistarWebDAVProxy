@@ -499,6 +499,7 @@ func TestEphemeralEmptyFiles_FilteredAndPurged(t *testing.T) {
 }
 
 func TestVirtualEmptyFiles_BootstrapAfterDelayedSync(t *testing.T) {
+	t.Setenv("SAPI_OFFICIAL_CLIENT", "false") // sin sincronizaciones de fondo al cerrar la base
 	manifestJSON := `{"version":1,"files":[{"path":"/Backups/Control/@writer/v1.cformat","mod_time":"20261116T200000Z"}]}`
 
 	var mockSAPI *httptest.Server

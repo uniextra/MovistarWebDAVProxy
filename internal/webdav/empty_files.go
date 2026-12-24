@@ -509,7 +509,7 @@ func (efm *EmptyFileManager) migrateOne(ms *cache.MetadataStore, clean, modTime 
 	// duplicado. Un listado por carpeta y migración.
 	nombres, ok := enNube[parent.ID]
 	if !ok {
-		items, err := efm.mfs.client.ListAllMediaInFolder(parent.ID)
+		items, err := efm.mfs.cloudMediaInFolder(parent.ID)
 		if err != nil {
 			logger.Log("[EmptyFiles] ⚠️ No se pudo listar la carpeta de '%s' para pasarlo a la nube: %v (sigue emulado)", clean, err)
 			return migratedFailed

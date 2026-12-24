@@ -1159,7 +1159,22 @@ func (s *MetadataStore) SyncChanges(client *sapi.Client, forceFullBootstrap bool
 		return 0, nil
 	}
 	defer s.syncMu.Unlock()
+	return s.syncChangesLocked(client, forceFullBootstrap)
+}
 
+// SyncChangesWait es SyncChanges, pero si ya hay una sincronización en marcha espera a
+// que acabe en vez de volver sin hacer nada.
+func (s *MetadataStore) SyncChangesWait(client *sapi.Client) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.syncChangesLocked(client, false)
+}
+
+// syncChangesLocked hace la sincronización; exige syncMu.
+func (s *MetadataStore) syncChangesLocked(client *sapi.Client, forceFullBootstrap bool) (changedCount int, err error) {
 	if client == nil {
 		return 0, errors.New("sapi client cannot be nil")
 	}
