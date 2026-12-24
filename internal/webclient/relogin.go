@@ -133,7 +133,7 @@ func (s *Session) adoptRelogin(from context.Context) error {
 	if _, err := chromedp.Call(main, network.SetCookies, network.SetCookiesParams{Cookies: params}); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(main, renewWait)
+	ctx, cancel := context.WithTimeout(main, renewWait())
 	defer cancel()
 	if err := chromedp.Do(ctx, chromedp.Navigate(PortalURL+"/")); err != nil {
 		return err

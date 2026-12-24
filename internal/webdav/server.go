@@ -125,6 +125,10 @@ type Server struct {
 	connMu         sync.Mutex
 	activeWG       sync.WaitGroup
 	duplicatiStore *DuplicatiProbeStore
+
+	pausedNoSession atomic.Bool  // pausado solo porque arrancó sin sesión (PauseNoSession)
+	sinSesion       func() bool  // true si la sesión de Movistar está caída (SetSessionCheck)
+	avisoSinSesion  atomic.Int64 // último aviso en el registro de escrituras rechazadas
 }
 
 // SetBrowserAuth enlaza la autenticación por sesión web compartida con el panel WebUI.
@@ -296,8 +300,60 @@ func (s *Server) IsRunning() bool {
 	return s.running.Load()
 }
 
+// SetRunning inicia o pausa el WebDAV por orden del usuario (panel); desde entonces se
+// anula la pausa automática por falta de sesión.
 func (s *Server) SetRunning(r bool) {
+	s.pausedNoSession.Store(false)
 	s.running.Store(r)
+}
+
+// PauseNoSession pausa el WebDAV porque el proxy arrancó sin sesión. A diferencia de
+// una pausa desde el panel, ResumeIfPausedNoSession la quita sola al volver la sesión.
+func (s *Server) PauseNoSession() {
+	s.running.Store(false)
+	s.pausedNoSession.Store(true)
+}
+
+// ResumeIfPausedNoSession reanuda el WebDAV si estaba pausado solo por falta de sesión
+// (no si lo pausó el usuario). Devuelve si lo ha reanudado. Antes había que pulsar
+// "Iniciar" en el panel aunque la sesión ya hubiera vuelto (27/11: 13 min caído).
+func (s *Server) ResumeIfPausedNoSession() bool {
+	if !s.pausedNoSession.CompareAndSwap(true, false) {
+		return false
+	}
+	s.running.Store(true)
+	return true
+}
+
+// SetSessionCheck indica cómo saber si la sesión de Movistar está caída. Mientras lo
+// esté, las escrituras se rechazan al momento con 503 (ver rechazarSinSesion).
+func (s *Server) SetSessionCheck(sinSesion func() bool) { s.sinSesion = sinSesion }
+
+// esEscritura: métodos WebDAV que cambian algo en la nube.
+func esEscritura(method string) bool {
+	switch method {
+	case "PUT", "MKCOL", "MOVE", "COPY", "DELETE", "PROPPATCH":
+		return true
+	}
+	return false
+}
+
+// rechazarSinSesion: con la sesión caída, una escritura no puede salir bien y solo
+// sirve para machacar a Movistar (el 03/12, 1.442 subidas con 401 en 10 minutos). Se
+// responde 503 con Retry-After sin tocar la nube; los clientes como rclone
+// reintentan solos y las escrituras vuelven en cuanto vuelve la sesión. Las lecturas
+// siguen (los listados salen de la base de datos).
+func (s *Server) rechazarSinSesion(w http.ResponseWriter, method, urlPath string) bool {
+	if s.sinSesion == nil || !esEscritura(method) || !s.sinSesion() {
+		return false
+	}
+	if now := time.Now().Unix(); now-s.avisoSinSesion.Load() >= 60 {
+		s.avisoSinSesion.Store(now)
+		logger.Log("[WebDAV] ⏸ Sin sesión de Movistar: se rechazan las escrituras (503) hasta que vuelva (p. ej. %s %s).", method, logName(urlPath))
+	}
+	w.Header().Set("Retry-After", "60")
+	http.Error(w, "Sin sesión de Movistar Cloud; reinténtalo más tarde", http.StatusServiceUnavailable)
+	return true
 }
 
 // WaitActiveUploads espera a que finalicen las transferencias PUT activas antes de apagar.
@@ -398,6 +454,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !s.IsRunning() {
 		http.Error(lw, "WebDAV Server Paused", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Modo web sin sesión: las escrituras fallarían todas con 401.
+	if s.rechazarSinSesion(lw, method, urlPath) {
 		return
 	}
 

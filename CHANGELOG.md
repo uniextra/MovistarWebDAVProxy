@@ -5,6 +5,13 @@ Todos los cambios notables en **Movistar / O2 Cloud WebDAV Proxy** se documentan
 ## [Sin publicar]
 
 ### 🌐 Sesión web (`internal/webclient`)
+- **Renovación más fiable:** 2 minutos de espera a que la web vuelva a entrar (`WEB_SESSION_RENEW_WAIT`; con 60 s se daba por fallida en equipos lentos). Con la sesión ya caída se reintenta cada minuto, no cada 10, y tras arrancar se revisa a los 15 s.
+- **Un 401 suelto ya no tira la sesión:** se confirma antes con SAPI. Una comprobación que no llega a hacerse no cambia el estado.
+- **Vigilancia de la pestaña:** si deja de contestar se recarga, y si sigue igual se relanza Chromium. Varias llamadas que fallan a la vez la recargan una sola vez, y la recarga tiene plazo (podía esperar para siempre y dejar un archivo bloqueado).
+- **Descargas con la sesión caída (403):** esperan a que se renueve (`DOWNLOAD_SESSION_WAIT`) en vez de fallar.
+- **Escrituras con la sesión caída:** `503` con `Retry-After`, sin lanzarlas contra Movistar.
+- **Si arrancó sin sesión,** el WebDAV se reanuda solo cuando vuelve; una pausa hecha desde el panel se respeta.
+- **Sincronización periódica en modo web:** no se ejecutaba nunca. La espera tras muchos fallos seguidos (63 o más) podía salir cero.
 - **`/web-relogin/`:** nuevo inicio de sesión en un contexto aislado del navegador, sin cerrar el actual ni cortar las transferencias. La sesión nueva se comprueba con SAPI antes de adoptarla.
 - **La `PLC` («No cerrar sesión») nunca se borra tras renovaciones fallidas:** se reintenta cada 10 minutos.
 - **Chromium:**
