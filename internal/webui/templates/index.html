@@ -270,7 +270,7 @@
         </div>
         <div class="mb-4">
             <div class="flex flex-wrap justify-between text-sm mb-1.5 gap-2">
-                <span class="font-semibold" id="cp-current">Sin copia en curso</span>
+                <span class="font-semibold" id="cp-current">Sin actividad</span>
                 <span class="font-mono text-slate-600" id="cp-amount">-</span>
             </div>
             <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
@@ -295,11 +295,12 @@
             <div id="cp-q" class="space-y-2"></div>
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-4 border-t border-slate-100 text-sm">
-            <span class="text-slate-600">Límite de ancho de banda: <span id="cp-bw" class="font-mono font-semibold">off</span></span>
-            <input id="cp-bw-input" type="text" placeholder="Ej: 20M" class="w-24 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500">
-            <button onclick="setBWLimit(document.getElementById('cp-bw-input').value)" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-xs">Aplicar</button>
-            <button onclick="setBWLimit('off')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs border border-slate-200">Sin límite</button>
-            <span class="text-xs text-slate-500">(en MB/s: 20M ≈ 160 Mbps)</span>
+            <span class="text-slate-600">Límite de subida:</span>
+            <span id="cp-bw" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">sin límite</span>
+            <input id="cp-bw-input" type="number" min="0.1" step="any" inputmode="decimal" placeholder="Ej: 20" title="Límite de subida en MB/s (20 MB/s ≈ 160 Mbps)" aria-label="Límite de subida en MB/s" onkeydown="if (event.key === 'Enter') applyBWLimit()" class="peer w-24 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500">
+            <span class="text-xs text-slate-500">MB/s</span>
+            <button id="cp-bw-apply" onclick="applyBWLimit()" class="px-3 py-1.5 font-semibold rounded-lg text-xs border border-transparent bg-blue-600 hover:bg-blue-700 text-white peer-placeholder-shown:bg-slate-100 peer-placeholder-shown:text-slate-400 peer-placeholder-shown:border-slate-200">Aplicar</button>
+            <button id="cp-bw-off" onclick="setBWLimit('off')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs border border-slate-200 disabled:opacity-50 disabled:cursor-default" disabled>Quitar límite</button>
         </div>
     </div>
 
@@ -622,14 +623,14 @@
             card.classList.remove('hidden');
 
             const pct = parseInt(d.percent, 10);
-            document.getElementById('cp-current').textContent = d.current ? 'Copiando: ' + d.current : 'Sin copia en curso';
+            document.getElementById('cp-current').textContent = d.current ? 'Copiando: ' + d.current : 'Sin actividad';
             document.getElementById('cp-amount').textContent = d.transferred ? `${d.transferred} / ${d.total} (${d.percent}%)` : '-';
             document.getElementById('cp-bar').style.width = (isNaN(pct) ? 0 : pct) + '%';
             document.getElementById('cp-speed').textContent = d.current && d.speed ? d.speed : '-';
             document.getElementById('cp-eta').textContent = d.current && d.eta ? d.eta : '-';
             document.getElementById('cp-errors').textContent = d.error_count || 0;
             document.getElementById('cp-updated').textContent = d.stats_at ? 'Actualizado: ' + d.stats_at : '-';
-            document.getElementById('cp-bw').textContent = d.bwlimit || 'off';
+            renderBWLimit(d.bwlimit);
 
             // Sin copia informada por un cliente, la cabecera resume lo que el proxy está
             // subiendo: carpeta, velocidad y cuándo acaba.
@@ -702,13 +703,35 @@
             });
         }
 
+        // El servidor habla en «off», «20M», «500K»…; el panel, en MB/s.
+        function bwLimitText(rate) {
+            const m = /^([\d.]+)([KMG]?)$/i.exec((rate || '').trim());
+            if (!m || !parseFloat(m[1])) return '';
+            const unit = {'': 'B/s', K: 'KB/s', M: 'MB/s', G: 'GB/s'}[m[2].toUpperCase()];
+            return m[1].replace('.', ',') + ' ' + unit;
+        }
+
+        function renderBWLimit(rate) {
+            const text = bwLimitText(rate);
+            const badge = document.getElementById('cp-bw');
+            badge.textContent = text || 'sin límite';
+            badge.className = 'px-2 py-0.5 rounded-full text-xs font-semibold ' +
+                (text ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600');
+            document.getElementById('cp-bw-off').disabled = !text;
+        }
+
+        function applyBWLimit() {
+            const input = document.getElementById('cp-bw-input');
+            const mb = parseFloat(input.value);
+            if (!(mb > 0)) { showToast('Escribe el límite en MB/s, por ejemplo 20', 'error'); return; }
+            setBWLimit(mb + 'M');
+        }
+
         async function setBWLimit(rate) {
-            rate = (rate || '').trim();
-            if (!rate) return;
             try {
                 const res = await fetch('/copy_bwlimit', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({rate})});
                 const data = await res.json();
-                if (data.status === 'ok') { showToast('Límite de ancho de banda: ' + data.bwlimit); refreshCopyStatus(); }
+                if (data.status === 'ok') { document.getElementById('cp-bw-input').value = ''; renderBWLimit(data.bwlimit); showToast('Límite de subida: ' + (bwLimitText(data.bwlimit) || 'sin límite')); refreshCopyStatus(); }
                 else showToast(data.message || 'No se pudo aplicar', 'error');
             } catch (err) { showToast('No se pudo aplicar', 'error'); }
         }
@@ -1111,35 +1134,67 @@
                 }
             };
 
-            const fallbackCopy = (content) => {
-                const textArea = document.createElement("textarea");
-                textArea.value = content;
-                textArea.style.position = "fixed";
-                textArea.style.left = "-9999px";
-                textArea.style.top = "-9999px";
-                textArea.setAttribute("readonly", "");
-                document.body.appendChild(textArea);
-                textArea.focus();
-                textArea.select();
-                try {
-                    const successful = document.execCommand('copy');
-                    if (successful) {
-                        notifySuccess();
-                    }
-                } catch (err) {
-                    console.error("Fallback execCommand copy error:", err);
-                }
-                document.body.removeChild(textArea);
-            };
-
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(text)
-                    .then(notifySuccess)
-                    .catch(() => fallbackCopy(text));
-            } else {
-                fallbackCopy(text);
-            }
+            copyToClipboard(text).then(ok => { if (ok) notifySuccess(); });
         }
+
+        // Copia un texto; sin HTTPS no hay navigator.clipboard y se usa execCommand.
+        async function copyToClipboard(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                try { await navigator.clipboard.writeText(text); return true; } catch (err) {}
+            }
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.left = '-9999px';
+            area.setAttribute('readonly', '');
+            document.body.appendChild(area);
+            area.focus();
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (err) {}
+            area.remove();
+            return ok;
+        }
+
+        // Credenciales WebDAV: el usuario se pide al abrir el panel; la contraseña, solo al
+        // pulsar Mostrar o Copiar.
+        const davPassMask = '••••••••';
+        async function davCredentials(reveal) {
+            const res = await fetch('/webdav_credentials', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reveal})});
+            const data = await res.json();
+            if (data.status !== 'ok') throw new Error(data.message || 'No se pudieron leer las credenciales');
+            return data;
+        }
+
+        async function loadDavUser() {
+            try {
+                document.getElementById('dav-user').textContent = (await davCredentials(false)).username || '(sin configurar)';
+            } catch (err) {}
+        }
+
+        async function toggleDavPass() {
+            const span = document.getElementById('dav-pass'), btn = document.getElementById('dav-pass-btn');
+            if (btn.textContent === 'Ocultar') {
+                span.textContent = davPassMask;
+                btn.textContent = 'Mostrar';
+                return;
+            }
+            try {
+                span.textContent = (await davCredentials(true)).password;
+                btn.textContent = 'Ocultar';
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+
+        async function copyDav(what) {
+            try {
+                const value = (await davCredentials(what === 'password'))[what === 'password' ? 'password' : 'username'];
+                if (!value) { showToast('No está configurado', 'error'); return; }
+                if (await copyToClipboard(value)) showToast(what === 'password' ? 'Contraseña copiada' : 'Usuario copiado');
+                else showToast('El navegador no ha dejado copiar', 'error');
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+
+        window.addEventListener('DOMContentLoaded', loadDavUser);
 
         let currentLatestRelease = '';
         function dismissUpdateBanner() {
