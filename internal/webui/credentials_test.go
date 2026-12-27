@@ -32,7 +32,7 @@ func TestWebDAVCredentials(t *testing.T) {
 	if rec := pedir(h, `{"reveal":false}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"dav"`) || strings.Contains(rec.Body.String(), "clave-dav") {
 		t.Errorf("sin reveal: %d %s", rec.Code, rec.Body)
 	}
-	if rec := pedir(h, `{"reveal":true}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "clave-dav") || rec.Header().Get("Cache-Control") != "no-store" {
+	if rec := pedir(h, `{"reveal":true}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "clave-dav") || !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
 		t.Errorf("con reveal: %d %s", rec.Code, rec.Body)
 	}
 	abierto, _ := setupTestWebUI(t, config.AuthConfig{AuthDisabled: true})
