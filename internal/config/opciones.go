@@ -48,9 +48,9 @@ func IsDesktopProfile() bool {
 // relectura, seguimiento de la validación, borrados y metadatos como la app). Movistar
 // Cloud y O2 Cloud son el mismo servicio, así que vale igual para los dos (probado con
 // O2 y con Movistar). Con false, nunca: subida multipart y operaciones de antes.
-// Fuera del perfil desktop, tampoco.
+// Fuera del perfil desktop, tampoco; ni en modo web, aunque se fuerce ese perfil.
 func OfficialClient() bool {
-	return IsDesktopProfile() && envBool("SAPI_OFFICIAL_CLIENT", true)
+	return IsDesktopProfile() && !WebSessionEnabled() && envBool("SAPI_OFFICIAL_CLIENT", true)
 }
 
 // StreamUploads (WEBDAV_STREAM_UPLOAD): subir a la nube mientras el archivo llega del

@@ -109,8 +109,8 @@ func officialHeaderBlock(head []byte) (out []byte, length int64, known bool) {
 		switch lower {
 		case "content-length":
 			n, err := strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				known = false
+			if err != nil || n < 0 {
+				n, known = 0, false
 			}
 			length = n
 		case "transfer-encoding":

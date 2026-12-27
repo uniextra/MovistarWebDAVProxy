@@ -53,6 +53,21 @@ func TestOfficialHeaderConn(t *testing.T) {
 	}
 }
 
+// Una longitud que no vale (negativa o que no es un número) no debe tirar el programa:
+// el cuerpo pasa tal cual.
+func TestOfficialHeaderConnLongitudInvalida(t *testing.T) {
+	for _, l := range []string{"-1", "-9223372036854775808", "abc", "99999999999999999999"} {
+		m := &memConn{}
+		in := "POST /u HTTP/1.1\r\nHost: h\r\nContent-Length: " + l + "\r\n\r\ncuerpo"
+		if n, err := (&officialHeaderConn{Conn: m}).Write([]byte(in)); err != nil || n != len(in) {
+			t.Fatalf("%s: Write = %d, %v", l, n, err)
+		}
+		if !strings.HasSuffix(m.out.String(), "\r\n\r\ncuerpo") {
+			t.Errorf("%s: %q", l, m.out.String())
+		}
+	}
+}
+
 func TestOfficialEncoding(t *testing.T) {
 	const text = "contenido de prueba"
 	var got string
