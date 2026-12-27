@@ -32,6 +32,9 @@ import (
 // officialClient indica si se habla como el cliente oficial de Windows: perfil
 // desktop y con sesión OAuth propia, con Movistar y con O2 (ver
 // config.OfficialClient). El perfil browser y el modo web hablan como la web.
+// OfficialClient indica si este cliente habla como la app.
+func (c *Client) OfficialClient() bool { return c.officialClient() }
+
 func (c *Client) officialClient() bool {
 	return config.OfficialClient() && !c.WebMode()
 }

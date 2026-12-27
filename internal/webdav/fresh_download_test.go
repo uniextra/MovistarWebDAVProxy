@@ -49,10 +49,10 @@ func (f *fakeO2) handler(t *testing.T) http.Handler {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"data":{"id":"777","name":"pack.bin"}}`)) // sin "url"
-		case r.URL.Path == "/sapi/media" && action == "get" && r.URL.Query().Get("origin") != "":
+		case r.URL.Path == "/sapi/media" && action == "get" && r.URL.Query().Get("folderid") == "":
 			var body struct {
 				Data struct {
-					IDs []string `json:"ids"`
+					IDs idsConsulta `json:"ids"`
 				} `json:"data"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)

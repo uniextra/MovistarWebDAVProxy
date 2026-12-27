@@ -340,6 +340,18 @@ type fingerprintedTransport struct {
 }
 
 func (t *fingerprintedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.sapiH1 == nil {
+		return t.roundTrip(req)
+	}
+	req, decode := officialEncoding(req)
+	resp, err := t.roundTrip(req)
+	if err == nil && decode {
+		decodeOfficialEncoding(resp)
+	}
+	return resp, err
+}
+
+func (t *fingerprintedTransport) roundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme == "https" && !strings.HasPrefix(req.URL.Hostname(), "upload.") {
 		if t.sapiH1 != nil {
 			return t.sapiH1.RoundTrip(req)
@@ -412,7 +424,7 @@ func NewFingerprintedTransport() http.RoundTripper {
 		std := &tls.Dialer{NetDialer: &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}}
 		h1.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if config.OfficialClient() {
-				return dialTLSContextHTTP1Only(ctx, network, addr)
+				return dialOfficialHTTP1(ctx, network, addr)
 			}
 			return std.DialContext(ctx, network, addr)
 		}
@@ -445,7 +457,7 @@ func desktopConnections(ts ...*http.Transport) {
 func newSAPIHTTP1Transport() *http.Transport {
 	return &http.Transport{
 		DialContext:           dialContext,
-		DialTLSContext:        dialTLSContextHTTP1Only,
+		DialTLSContext:        dialOfficialHTTP1,
 		ForceAttemptHTTP2:     false,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,

@@ -607,6 +607,7 @@ func TestMovistarFS_ConcurrentReaddirAndRename(t *testing.T) {
 }
 
 func TestMovistarFS_SAPIFallback_WithCooldown(t *testing.T) {
+	t.Setenv("SAPI_OFFICIAL_CLIENT", "false") // listado por carpetas; como la app: listado_oficial_test.go
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "meta_fallback_cd.db")
 	ms, err := cache.NewMetadataStore(dbPath)

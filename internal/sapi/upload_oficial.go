@@ -710,19 +710,6 @@ func (c *Client) afterOfficialSave(id string, folderID int64, status, uploadETag
 	c.followNewMedia(id, folderID, status == "V" || status == "A", c.validationFirst, uploadETag)
 }
 
-// FollowCopiedMedia sigue un archivo que O2 acaba de crear al copiar en la nube, igual
-// que una subida: consulta su validación (enseguida: una copia no pasa por el envío
-// del contenido) y lo relee para guardar su URL de descarga firmada. Sin esto, su
-// primera descarga iba a la URL por defecto (COM-1005) y necesitaba otra consulta.
-// Mientras dura, WaitUploadSettled permite a una descarga esperar. Solo en el perfil
-// desktop, donde el proxy relee como el cliente oficial.
-func (c *Client) FollowCopiedMedia(id string, folderID int64) {
-	if id == "" || !c.officialClient() {
-		return
-	}
-	c.followNewMedia(id, folderID, true, 0, "")
-}
-
 // followNewMedia: seguimiento de un archivo nuevo (ver afterOfficialSave). firstWait
 // es la espera antes de la primera consulta de validación.
 func (c *Client) followNewMedia(id string, folderID int64, validating bool, firstWait time.Duration, uploadETag string) {

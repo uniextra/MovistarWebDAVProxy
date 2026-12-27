@@ -50,8 +50,8 @@ func waitForCloudCopy(ctx context.Context, mfs *MovistarFS, folderID int64, name
 // archivos virtuales o cualquier fallo de la copia en la nube.
 func (s *Server) tryServerCopy(w http.ResponseWriter, r *http.Request) bool {
 	mfs := s.fs
-	if mfs == nil || mfs.client == nil {
-		return false
+	if mfs == nil || mfs.client == nil || mfs.client.OfficialClient() {
+		return false // la app no tiene copia en la nube: descarga y vuelve a subir
 	}
 	u, err := url.Parse(r.Header.Get("Destination"))
 	if err != nil || u.Path == "" || (u.Host != "" && u.Host != r.Host) {
@@ -116,8 +116,6 @@ func (s *Server) tryServerCopy(w http.ResponseWriter, r *http.Request) bool {
 		logMetaErr("UpdateFolderModificationDate", ms.UpdateFolderModificationDate(parent.ID, time.Now().UTC().Format("20060102T150405Z")))
 	}
 	mfs.InvalidateCache(parent.ID)
-	// como tras una subida: validación y relectura para tener la URL firmada
-	mfs.client.FollowCopiedMedia(newID, parent.ID)
 	logger.Log("[WebDAV] 📄 Copiado en la nube: '%s' -> '%s' (ID: %s)", src, dst, newID)
 	w.WriteHeader(http.StatusCreated)
 	return true

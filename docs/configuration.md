@@ -172,7 +172,7 @@ Todas estas opciones se leen en `internal/config/opciones.go`. Las marcadas con 
 | `SAPI_LOGIN_GIVEUP_SEC` | `1800` | …durante al menos estos segundos. Los cortes, 5xx, 403 del WAF y 401 vacíos de CloudFront nunca cuentan. |
 | `SAPI_ESCAPE_NAMES` | `true` | Guardar los nombres de archivo que O2 no admite cambiando un punto por `%2E` en la nube. Ver «Nombres que O2 no admite» más abajo. |
 | `WEBDAV_EMPTY_MANIFEST_RETRY_SEC` | `120` | Si falla la limpieza de un manifiesto legado de archivos vacíos, se reintenta tras estos segundos. |
-| `WEBDAV_COPY_POLL_SEC` | `10` | Copia en la nube (`COPY`) sin respuesta: cada cuánto se busca si apareció. |
+| `WEBDAV_COPY_POLL_SEC` | `10` | Copia en la nube (`COPY`; solo en modo web o con `SAPI_OFFICIAL_CLIENT=false`) sin respuesta: cada cuánto se busca si apareció. |
 | `WEBDAV_COPY_WAIT_BASE_SEC` | `120` | Espera mínima por esa copia… |
 | `WEBDAV_COPY_WAIT_MBPS` | `10` | …más un segundo por cada estos MB del archivo… |
 | `WEBDAV_COPY_WAIT_MAX_SEC` | `600` | …hasta este máximo. Si no aparece, `503` para que el cliente reintente. |

@@ -54,7 +54,7 @@ func newMockSAPIServer(t *testing.T) *httptest.Server {
 			// con el mismo tamaño y contenido que sirve /sapi/media/content ("hello world").
 			var q struct {
 				Data struct {
-					IDs []string `json:"ids"`
+					IDs idsConsulta `json:"ids"`
 				} `json:"data"`
 			}
 			body, _ := io.ReadAll(r.Body)

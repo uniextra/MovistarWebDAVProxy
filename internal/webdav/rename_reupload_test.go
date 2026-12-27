@@ -111,10 +111,10 @@ func (f *reuploadO2) handler(t *testing.T) http.Handler {
 			f.content[id], f.names[id] = b, meta.Data.Name // no listado todavía
 			f.mu.Unlock()
 			jsonOut(w, map[string]interface{}{"data": map[string]interface{}{"id": id, "name": meta.Data.Name}}) // sin "url"
-		case r.URL.Path == "/sapi/media" && action == "get" && q.Get("origin") != "":
+		case r.URL.Path == "/sapi/media" && action == "get" && q.Get("folderid") == "":
 			var body struct {
 				Data struct {
-					IDs []string `json:"ids"`
+					IDs idsConsulta `json:"ids"`
 				} `json:"data"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
