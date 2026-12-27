@@ -1,10 +1,17 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-version="{{.Version}}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#f8fafc" id="theme-color-meta">       <!-- pintar la barra superior del navegador (la barra de direcciones, pestañas y la barra de estado del móvil)  #2563eb color logo -->
     <title>Movistar & O2 WebDAV Proxy (Go)</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%232563eb'/%3E%3Cpath d='M25 58h50a15 15 0 0 0 0-30 22 22 0 0 0-42-5 18 18 0 0 0-8 35z' fill='white'/%3E%3C/svg%3E">
+    <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/web-app-manifest-192x192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
+    <meta name="apple-mobile-web-app-title" content="WebDAV Proxy">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
     <script>
         // Tema: el elegido con el botón (guardado en el navegador) o, si no hay, el del sistema.
         // Se aplica antes de pintar para evitar el destello blanco al cargar en modo oscuro.
@@ -13,6 +20,9 @@
             try { saved = localStorage.getItem('mc_theme'); } catch (e) {}
             const dark = saved ? saved === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
             if (dark) document.documentElement.classList.add('dark');
+            // Sincroniza la barra del navegador al instante
+            const meta = document.getElementById('theme-color-meta');
+            if (meta) meta.setAttribute('content', dark ? '#0b1120' : '#f8fafc');
         })();
     </script>
     <script src="https://cdn.tailwindcss.com"  referrerpolicy="no-referrer"></script>
@@ -270,7 +280,7 @@
         </div>
         <div class="mb-4">
             <div class="flex flex-wrap justify-between text-sm mb-1.5 gap-2">
-                <span class="font-semibold" id="cp-current">Sin copia en curso</span>
+                <span class="font-semibold" id="cp-current">Sin actividad</span>
                 <span class="font-mono text-slate-600" id="cp-amount">-</span>
             </div>
             <div class="w-full h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
@@ -295,11 +305,12 @@
             <div id="cp-q" class="space-y-2"></div>
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-4 border-t border-slate-100 text-sm">
-            <span class="text-slate-600">Límite de ancho de banda: <span id="cp-bw" class="font-mono font-semibold">off</span></span>
-            <input id="cp-bw-input" type="text" placeholder="Ej: 20M" class="w-24 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500">
-            <button onclick="setBWLimit(document.getElementById('cp-bw-input').value)" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-xs">Aplicar</button>
-            <button onclick="setBWLimit('off')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs border border-slate-200">Sin límite</button>
-            <span class="text-xs text-slate-500">(en MB/s: 20M ≈ 160 Mbps)</span>
+            <span class="text-slate-600">Límite de subida:</span>
+            <span id="cp-bw" class="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-600">sin límite</span>
+            <input id="cp-bw-input" type="number" min="0.1" step="any" inputmode="decimal" placeholder="Ej: 20" title="Límite de subida en MB/s (20 MB/s ≈ 160 Mbps)" aria-label="Límite de subida en MB/s" onkeydown="if (event.key === 'Enter') applyBWLimit()" class="peer w-24 px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-xs outline-none focus:border-blue-500">
+            <span class="text-xs text-slate-500">MB/s</span>
+            <button id="cp-bw-apply" onclick="applyBWLimit()" class="px-3 py-1.5 font-semibold rounded-lg text-xs border border-transparent bg-blue-600 hover:bg-blue-700 text-white peer-placeholder-shown:bg-slate-100 peer-placeholder-shown:text-slate-400 peer-placeholder-shown:border-slate-200">Aplicar</button>
+            <button id="cp-bw-off" onclick="setBWLimit('off')" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg text-xs border border-slate-200 disabled:opacity-50 disabled:cursor-default" disabled>Quitar límite</button>
         </div>
     </div>
 
@@ -444,6 +455,9 @@
         let currentAuthURL = "";
         let currentProvider = localStorage.getItem('mc_provider') || 'movistar';
         let logInterval = null;
+        let tiempoLogs = 2000; // Tiempo inicial en milisegundos (2 segundos)
+        let statusInterval = null;
+        let autoScroll = true;      // PDTE
 
         function setProvider(prov) {
             currentProvider = prov;
@@ -505,11 +519,21 @@
             phoneInput.addEventListener('change', checkCredentials);
             checkCredentials();
             checkStatus();
+            statusInterval = setInterval(checkStatus, 5000);    // PDTE migrar a setInterval para ampliar tiempos según estados
             setInterval(checkStatus, 5000);
-            fetchLogs();
-            logInterval = setInterval(fetchLogs, 2000);
+            //fetchLogs(); logInterval = setInterval(fetchLogs, 2000);
+            bucleLogs(); // Arranca el bucle por primera vez setTimeout
             initWebMode();
             loadTelegramState();
+        });
+
+        // Cuando vuelves atrás en el navegador (bfcache), fuerza una comprobación inmediata. checkStatus cambiará el tiempo del setTimeout para los logs
+        window.addEventListener('pageshow', (event) => {
+            if (event.persisted) {
+                checkStatus();
+                fetchLogs();
+                refreshWebSession();
+            }
         });
 
         // ---- Tema claro / oscuro ----
@@ -517,6 +541,10 @@
             const dark = document.documentElement.classList.contains('dark');
             const b = document.getElementById('theme-toggle');
             if (b) { b.textContent = dark ? '☀️' : '🌙'; b.title = dark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'; }
+            const meta = document.getElementById('theme-color-meta');
+            if (meta) {
+                meta.setAttribute('content', dark ? '#0b1120' : '#f8fafc');
+            }
         }
         function toggleTheme() {
             const dark = !document.documentElement.classList.contains('dark');
@@ -556,6 +584,16 @@
 
         async function refreshWebSession() {
             try { renderWebSession(await (await fetch('/web_session')).json()); } catch (err) {}
+        }
+
+        async function bucleLogs() {
+            await fetchLogs(); // Espera a que termine de pedir los logs
+            //logInterval = setTimeout(bucleLogs, tiempoLogs); // Programa la siguiente vuelta
+            //const hayActividad = lastCopyStatus && (lastCopyStatus.current || (lastCopyStatus.uploading && lastCopyStatus.uploading.length > 0) || (lastCopyStatus.reading && lastCopyStatus.reading.length > 0) );
+
+            // Si stopBtn está deshabilitado, el proxy está pausado -> 25 segundos; si no -> 2 segundos    stopBtn.disabled ? 15000 : 2000;
+            const tiempo = stopBtn.disabled ? 25000 : tiempoLogs;    // startBtn.disabled
+            logInterval = setTimeout(bucleLogs, tiempo);
         }
 
         let webStorageLoaded = false;
@@ -622,14 +660,14 @@
             card.classList.remove('hidden');
 
             const pct = parseInt(d.percent, 10);
-            document.getElementById('cp-current').textContent = d.current ? 'Copiando: ' + d.current : 'Sin copia en curso';
+            document.getElementById('cp-current').textContent = d.current ? 'Copiando: ' + d.current : 'Sin actividad';
             document.getElementById('cp-amount').textContent = d.transferred ? `${d.transferred} / ${d.total} (${d.percent}%)` : '-';
             document.getElementById('cp-bar').style.width = (isNaN(pct) ? 0 : pct) + '%';
             document.getElementById('cp-speed').textContent = d.current && d.speed ? d.speed : '-';
             document.getElementById('cp-eta').textContent = d.current && d.eta ? d.eta : '-';
             document.getElementById('cp-errors').textContent = d.error_count || 0;
             document.getElementById('cp-updated').textContent = d.stats_at ? 'Actualizado: ' + d.stats_at : '-';
-            document.getElementById('cp-bw').textContent = d.bwlimit || 'off';
+            renderBWLimit(d.bwlimit);
 
             // Sin copia informada por un cliente, la cabecera resume lo que el proxy está
             // subiendo: carpeta, velocidad y cuándo acaba.
@@ -702,13 +740,35 @@
             });
         }
 
+        // El servidor habla en «off», «20M», «500K»…; el panel, en MB/s.
+        function bwLimitText(rate) {
+            const m = /^([\d.]+)([KMG]?)$/i.exec((rate || '').trim());
+            if (!m || !parseFloat(m[1])) return '';
+            const unit = {'': 'B/s', K: 'KB/s', M: 'MB/s', G: 'GB/s'}[m[2].toUpperCase()];
+            return m[1].replace('.', ',') + ' ' + unit;
+        }
+
+        function renderBWLimit(rate) {
+            const text = bwLimitText(rate);
+            const badge = document.getElementById('cp-bw');
+            badge.textContent = text || 'sin límite';
+            badge.className = 'px-2 py-0.5 rounded-full text-xs font-semibold ' +
+                (text ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600');
+            document.getElementById('cp-bw-off').disabled = !text;
+        }
+
+        function applyBWLimit() {
+            const input = document.getElementById('cp-bw-input');
+            const mb = parseFloat(input.value);
+            if (!(mb > 0)) { showToast('Escribe el límite en MB/s, por ejemplo 20', 'error'); return; }
+            setBWLimit(mb + 'M');
+        }
+
         async function setBWLimit(rate) {
-            rate = (rate || '').trim();
-            if (!rate) return;
             try {
                 const res = await fetch('/copy_bwlimit', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({rate})});
                 const data = await res.json();
-                if (data.status === 'ok') { showToast('Límite de ancho de banda: ' + data.bwlimit); refreshCopyStatus(); }
+                if (data.status === 'ok') { document.getElementById('cp-bw-input').value = ''; renderBWLimit(data.bwlimit); showToast('Límite de subida: ' + (bwLimitText(data.bwlimit) || 'sin límite')); refreshCopyStatus(); }
                 else showToast(data.message || 'No se pudo aplicar', 'error');
             } catch (err) { showToast('No se pudo aplicar', 'error'); }
         }
@@ -748,7 +808,7 @@
                 const res = await fetch('/storage_info?phone=' + encodeURIComponent(phone || ''));
                 const data = await res.json();
                 if (data.status === 'ok') {
-                    const storageEl = document.getElementById('cloud-storage-used');
+                    const storageEl = document.getElementById('cloud-storage-used');    // PDTE revisar en iOS. Sin vincular no tiene sentido
                     if (storageEl) {
                         storageEl.textContent = `${data.used_str} / ${data.total_str}`;
                     }
@@ -762,11 +822,18 @@
 
         async function checkStatus() {
             try {
-                const res = await fetch('/status');
+                const res = await fetch('/status', {
+                    cache: 'no-store',
+                    headers: {
+                        'Cache-Control': 'no-cache'
+                    }
+                });
                 if (res.status === 401) {
                     window.location.href = '/login';
                     return;
                 }
+                //if (!res.ok) throw new Error('Server error');    // PDTE
+                
                 const data = await res.json();
                 handleUpdateNotification(data);
                 const logoutBtn = document.getElementById('logout-btn');
@@ -789,16 +856,31 @@
                     statusBadge.className = 'px-3.5 py-1.5 bg-emerald-100 text-emerald-700 font-semibold rounded-full text-xs';
                 } else {
                     startBtn.disabled = false;
-                    stopBtn.disabled = true;
+                    stopBtn.disabled = true;    // bucleLogs detectará pausa y aumentará tiempo setTimeout
                     statusBadge.textContent = '⚪ Pausado';
                     statusBadge.className = 'px-3.5 py-1.5 bg-slate-100 text-slate-600 font-semibold rounded-full text-xs';
                 }
-            } catch (err) {}
+            } catch (err) {
+                // El contenedor Docker está apagado o no hay conexión:
+                // Desactiva los botones y avisa al instante sin mostrar datos falsos
+                startBtn.disabled = true;
+                stopBtn.disabled = true;    // bucleLogs detectará pausa y aumentará tiempo setTimeout
+                statusBadge.textContent = '🔴 Sin conexión con el servidor';
+                statusBadge.className = 'px-3.5 py-1.5 bg-red-100 text-red-700 font-semibold rounded-full text-xs';
+                // PDTE diferenciar tipos?? con ERR_CONNECTION_TIMED_OUT ??
+            }
         }
 
         async function fetchLogs() {
             try {
-                const res = await fetch('/logs');
+                const res = await fetch('/logs', {
+                    cache: 'no-store',
+                    headers: {
+                        'Cache-Control': 'no-cache'
+                    }
+                });
+                if (!res.ok) return false; // Si el servidor da error (ej. 502, 500), no hay conexión válida
+                
                 const data = await res.json();
                 if (data && Array.isArray(data.logs)) {
                     if (data.logs.length === 0) {
@@ -825,7 +907,10 @@
                         }
                     }
                 }
-            } catch (err) {}
+                return true;  // Conexión correcta
+            } catch (err) {
+                return false; // Error de red (Docker apagado o sin conexión)
+            }
         }
 
         function showToast(message, type = 'success', duration = 4000) {
@@ -1111,35 +1196,67 @@
                 }
             };
 
-            const fallbackCopy = (content) => {
-                const textArea = document.createElement("textarea");
-                textArea.value = content;
-                textArea.style.position = "fixed";
-                textArea.style.left = "-9999px";
-                textArea.style.top = "-9999px";
-                textArea.setAttribute("readonly", "");
-                document.body.appendChild(textArea);
-                textArea.focus();
-                textArea.select();
-                try {
-                    const successful = document.execCommand('copy');
-                    if (successful) {
-                        notifySuccess();
-                    }
-                } catch (err) {
-                    console.error("Fallback execCommand copy error:", err);
-                }
-                document.body.removeChild(textArea);
-            };
-
-            if (navigator.clipboard && window.isSecureContext) {
-                navigator.clipboard.writeText(text)
-                    .then(notifySuccess)
-                    .catch(() => fallbackCopy(text));
-            } else {
-                fallbackCopy(text);
-            }
+            copyToClipboard(text).then(ok => { if (ok) notifySuccess(); });
         }
+
+        // Copia un texto; sin HTTPS no hay navigator.clipboard y se usa execCommand.
+        async function copyToClipboard(text) {
+            if (navigator.clipboard && window.isSecureContext) {
+                try { await navigator.clipboard.writeText(text); return true; } catch (err) {}
+            }
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.left = '-9999px';
+            area.setAttribute('readonly', '');
+            document.body.appendChild(area);
+            area.focus();
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (err) {}
+            area.remove();
+            return ok;
+        }
+
+        // Credenciales WebDAV: el usuario se pide al abrir el panel; la contraseña, solo al
+        // pulsar Mostrar o Copiar.
+        const davPassMask = '••••••••';
+        async function davCredentials(reveal) {
+            const res = await fetch('/webdav_credentials', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reveal})});
+            const data = await res.json();
+            if (data.status !== 'ok') throw new Error(data.message || 'No se pudieron leer las credenciales');
+            return data;
+        }
+
+        async function loadDavUser() {
+            try {
+                document.getElementById('dav-user').textContent = (await davCredentials(false)).username || '(sin configurar)';
+            } catch (err) {}
+        }
+
+        async function toggleDavPass() {
+            const span = document.getElementById('dav-pass'), btn = document.getElementById('dav-pass-btn');
+            if (btn.textContent === 'Ocultar') {
+                span.textContent = davPassMask;
+                btn.textContent = 'Mostrar';
+                return;
+            }
+            try {
+                span.textContent = (await davCredentials(true)).password;
+                btn.textContent = 'Ocultar';
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+
+        async function copyDav(what) {
+            try {
+                const value = (await davCredentials(what === 'password'))[what === 'password' ? 'password' : 'username'];
+                if (!value) { showToast('No está configurado', 'error'); return; }
+                if (await copyToClipboard(value)) showToast(what === 'password' ? 'Contraseña copiada' : 'Usuario copiado');
+                else showToast('El navegador no ha dejado copiar', 'error');
+            } catch (err) { showToast(err.message, 'error'); }
+        }
+
+        window.addEventListener('DOMContentLoaded', loadDavUser);
 
         let currentLatestRelease = '';
         function dismissUpdateBanner() {
