@@ -184,6 +184,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/copy_status", s.handleCopyStatus)
 	mux.HandleFunc("/copy_events", s.handleCopyEvents)
 	mux.HandleFunc("/copy_bwlimit", s.handleCopyBWLimit)
+	mux.HandleFunc("/webdav_credentials", s.handleWebDAVCredentials)
 	mux.Handle("/static/", newStaticHandler("/static/"))
 
 	// ejecutamos el filtro de seguridad y autenticación
