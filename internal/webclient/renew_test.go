@@ -1,6 +1,8 @@
 package webclient
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -135,5 +137,23 @@ func TestOnLoginAvisaAlVolver(t *testing.T) {
 	case <-avisos:
 		t.Fatal("solo debía avisar una vez")
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Una renovación que falla después de borrar JSESSIONID, aunque sea por plazo agotado,
+// deja la sesión por caída: si no, renewDue no la reintenta.
+func TestRenovacionFallidaDejaLaSesionCaida(t *testing.T) {
+	for _, causa := range []error{context.DeadlineExceeded, errSinReentrar} {
+		s := &Session{loggedIn: true, remember: true}
+		if err := s.renovacionFallida(causa); !errors.Is(err, causa) {
+			t.Errorf("se pierde la causa: %v", err)
+		}
+		if s.LoggedIn() || s.renewFails != 1 {
+			t.Errorf("%v: loggedIn=%v, fallos=%d", causa, s.LoggedIn(), s.renewFails)
+		}
+		now := time.Now()
+		if !renewDue(now, time.Time{}, now.Add(-renewRetryDown-time.Second), true, s.LoggedIn(), time.Hour) {
+			t.Errorf("%v: debía tocar renovar otra vez", causa)
+		}
 	}
 }

@@ -347,8 +347,8 @@ func (s *Server) rechazarSinSesion(w http.ResponseWriter, method, urlPath string
 	if s.sinSesion == nil || !esEscritura(method) || !s.sinSesion() {
 		return false
 	}
-	if now := time.Now().Unix(); now-s.avisoSinSesion.Load() >= 60 {
-		s.avisoSinSesion.Store(now)
+	now, ultimo := time.Now().Unix(), s.avisoSinSesion.Load()
+	if now-ultimo >= 60 && s.avisoSinSesion.CompareAndSwap(ultimo, now) {
 		logger.Log("[WebDAV] ⏸ Sin sesión de Movistar: se rechazan las escrituras (503) hasta que vuelva (p. ej. %s %s).", method, logName(urlPath))
 	}
 	w.Header().Set("Retry-After", "60")
@@ -454,11 +454,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if !s.IsRunning() {
 		http.Error(lw, "WebDAV Server Paused", http.StatusServiceUnavailable)
-		return
-	}
-
-	// Modo web sin sesión: las escrituras fallarían todas con 401.
-	if s.rechazarSinSesion(lw, method, urlPath) {
 		return
 	}
 
@@ -600,6 +595,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// llamar a O2. Antes llegaban al cliente como 409/500 genéricos y rclone las reintentaba
 	// una y otra vez, alargando el bloqueo. Las lecturas se sirven de la caché local.
 	if s.rejectWriteDuringWAFBlock(lw, method, urlPath) {
+		return
+	}
+
+	// 1c. Modo web sin sesión: las escrituras fallarían todas con 401. Va después de la
+	// autenticación, para no decir a cualquiera si la sesión está caída ni saltarse el
+	// WWW-Authenticate, y de las sondas de Duplicati, que no llegan a la nube.
+	if s.rechazarSinSesion(lw, method, urlPath) {
 		return
 	}
 

@@ -93,6 +93,10 @@ type Session struct {
 	comprobando atomic.Bool // hay una comprobación de sesión en curso (Confirmar)
 
 	recarga recargaUnica // una sola vuelta al portal para todas las llamadas que fallan a la vez
+
+	// Última captura pedida desde /web-login/ y /web-relogin/ (UnixNano): mientras
+	// alguien inicia sesión a mano, vigilarPestana no toca la pestaña.
+	loginVisto, reloginVisto atomic.Int64
 }
 
 // OnLogin registra f para cuando la sesión pase de caída a activa (renovada o
@@ -242,6 +246,22 @@ func (s *Session) tab() (context.Context, error) {
 	return s.ctx, nil
 }
 
+// relanzar cierra Chromium y abre otro, salvo que colgada ya no sea la pestaña actual
+// (otra llamada lo ha relanzado). Con launchMu desde el cierre: si no, una llamada que
+// lo relanzara a la vez podría ver cerrado el suyo recién abierto.
+func (s *Session) relanzar(colgada context.Context) error {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	s.mu.Lock()
+	actual := s.ctx
+	s.mu.Unlock()
+	if actual != colgada {
+		return nil
+	}
+	s.Close()
+	return s.start()
+}
+
 // Do ejecuta una llamada a SAPI desde la pestaña de la web. path es la ruta
 // (p. ej. "/sapi/media?action=get"); body es nil para peticiones sin cuerpo.
 func (s *Session) Do(ctx context.Context, method, path string, body []byte, contentType string) (*Response, error) {
@@ -339,6 +359,7 @@ func (s *Session) Confirmar(motivo string) {
 		defer cancel()
 		if !s.CheckLogin(ctx) {
 			logger.Log("[WebSession] 🔎 La comprobación tras «%s» confirma que no hay sesión.", motivo)
+			s.Kick() // que renewLoop la renueve ya, sin esperar a su minuto
 		}
 	}()
 }
@@ -482,7 +503,7 @@ func (s *Session) UserAgent() string {
 
 // LoginView devuelve la vista remota sobre la pestaña actual, para el panel.
 func (s *Session) LoginView() *LoginView {
-	return &LoginView{tab: s.tab, LoggedIn: s.LoggedIn}
+	return &LoginView{tab: s.tab, LoggedIn: s.LoggedIn, visto: &s.loginVisto}
 }
 
 // Close cierra Chromium de forma ordenada para que vuelque las cookies a disco.

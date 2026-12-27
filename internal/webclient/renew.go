@@ -195,6 +195,20 @@ func (s *Session) Renew(ctx context.Context) error {
 	if _, err := chromedp.Call(tab, network.DeleteCookies, network.DeleteCookiesParams{Name: sessionCookie, Domain: ".micloud.movistar.es", Path: "/"}); err != nil {
 		return fmt.Errorf("borrar %s: %w", sessionCookie, err)
 	}
+	// Desde aquí no hay JSESSIONID: si no se consigue otra, sea por lo que sea, la
+	// sesión está caída. Si se dejara por activa, renewDue no volvería a intentarlo
+	// hasta que otra llamada recibiera un 401.
+	if err := s.reentrar(ctx, tab, old); err != nil {
+		return s.renovacionFallida(err)
+	}
+	return nil
+}
+
+// errSinReentrar: la espera se agotó sin que la web volviera a entrar.
+var errSinReentrar = errors.New("la web no reentró con la PLC")
+
+// reentrar recarga la web ya sin JSESSIONID y espera a que entre sola con la PLC.
+func (s *Session) reentrar(ctx, tab context.Context, old time.Time) error {
 	// Con plazo: mientras dura la renovación ninguna otra llamada puede usar la
 	// pestaña, y una carga que no terminara lo dejaría todo parado. Si se agota, se
 	// sigue esperando a la cookie nueva igual: la página puede seguir cargando.
@@ -227,14 +241,18 @@ func (s *Session) Renew(ctx context.Context) error {
 		logger.Log("[WebSession] ✔ Sesión web renovada sin iniciar sesión; caduca %s.", expires.Local().Format("02/01 15:04"))
 		return nil
 	}
-	// Aquí sí: se borró JSESSIONID para renovar y la web no ha vuelto a entrar.
+	return errSinReentrar
+}
+
+// renovacionFallida da la sesión por caída y cuenta el intento.
+func (s *Session) renovacionFallida(causa error) error {
 	s.setLoggedInPor(false, "la renovación no consiguió volver a entrar")
 	s.stateMu.Lock()
 	s.renewFails++
 	fails := s.renewFails
 	s.stateMu.Unlock()
 	if fails < renewMaxFails {
-		return fmt.Errorf("la web no reentró con la PLC (intento %d); se reintenta en %s sin borrar nada", fails, renewRetryDown)
+		return fmt.Errorf("%w (intento %d); se reintenta en %s sin borrar nada", causa, fails, renewRetryDown)
 	}
-	return fmt.Errorf("la web no reentró con la PLC tras %d intentos seguidos; se sigue reintentando cada %s. Si la sesión dejó de valer, vuelve a entrar desde el panel en /web-relogin/", fails, renewRetryDown)
+	return fmt.Errorf("%w tras %d intentos seguidos; se sigue reintentando cada %s. Si la sesión dejó de valer, vuelve a entrar desde el panel en /web-relogin/", causa, fails, renewRetryDown)
 }

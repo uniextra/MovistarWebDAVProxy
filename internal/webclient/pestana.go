@@ -63,7 +63,10 @@ func (v *vigia) anotar(contesta bool) bool {
 }
 
 // vigilarPestana recarga la pestaña si deja de contestar y, si ni así responde,
-// relanza Chromium (la sesión sigue: las cookies están en el perfil).
+// relanza Chromium (la sesión sigue: las cookies están en el perfil). Mantiene renewMu
+// en lectura hasta acabar, también al relanzar: así no se cruza con Renew ni con
+// adoptRelogin, que lo toman en escritura, y sí puede cortar las llamadas que se hayan
+// quedado colgadas (lo tienen en lectura; en escritura habría que esperarlas).
 func (s *Session) vigilarPestana() {
 	var v vigia
 	var ultimoRelanzo time.Time
@@ -76,34 +79,49 @@ func (s *Session) vigilarPestana() {
 		s.mu.Lock()
 		tab := s.ctx
 		s.mu.Unlock()
-		if tab == nil || tab.Err() != nil {
-			s.renewMu.RUnlock() // cerrada: la relanza la próxima llamada
+		if tab == nil || tab.Err() != nil || s.iniciandoSesion(time.Now()) {
+			// Cerrada: la relanza la próxima llamada. O alguien está iniciando sesión a
+			// mano: ni se recarga ni se relanza, que lo sacaría del formulario.
+			s.renewMu.RUnlock()
 			v.fallos = 0
 			continue
 		}
 		inicio := time.Now()
-		if !v.anotar(contesta(tab)) {
+		if !v.anotar(contesta(tab)) || s.iniciandoSesion(time.Now()) {
 			s.renewMu.RUnlock()
 			continue
 		}
 		logger.Log("[WebSession] 🧊 La pestaña de Movistar no contesta; se recarga.")
 		err := s.recarga.hacer(inicio, func() error { return s.volverAlPortal(tab) })
-		ok := err == nil && contesta(tab)
-		s.renewMu.RUnlock()
-		if ok {
+		if err == nil && contesta(tab) {
+			s.renewMu.RUnlock()
 			logger.Log("[WebSession] ✔ La pestaña vuelve a contestar.")
 			continue
 		}
-		if time.Since(ultimoRelanzo) < vigiaRelanzoMin {
+		if time.Since(ultimoRelanzo) < vigiaRelanzoMin || s.iniciandoSesion(time.Now()) {
+			s.renewMu.RUnlock()
 			continue
 		}
 		ultimoRelanzo = time.Now()
 		logger.Log("[WebSession] 🔁 La pestaña sigue sin contestar (%v); se relanza Chromium.", err)
-		s.Close()
-		if _, err := s.tab(); err != nil {
+		if err := s.relanzar(tab); err != nil {
 			logger.Log("[WebSession] ❌ No se pudo relanzar Chromium: %v", err)
 		}
+		s.renewMu.RUnlock()
 	}
+}
+
+// loginVisible: cuánto se da por abierta la vista de inicio de sesión tras pedir su
+// última captura (la página pide una cada 0,7 s). Si la pestaña se cuelga de verdad,
+// las capturas dejan de volver, la página no pide más y la vigilancia sigue.
+const loginVisible = time.Minute
+
+// iniciandoSesion dice si alguien tiene abierta la vista de inicio de sesión y aún no
+// ha terminado: la principal (/web-login/) sin sesión, o la aparte (/web-relogin/),
+// que vive en el mismo Chromium.
+func (s *Session) iniciandoSesion(ahora time.Time) bool {
+	reciente := func(visto int64) bool { return visto != 0 && ahora.Sub(time.Unix(0, visto)) < loginVisible }
+	return (!s.LoggedIn() && reciente(s.loginVisto.Load())) || (reciente(s.reloginVisto.Load()) && !s.reloginDone())
 }
 
 // contesta dice si la página ejecuta algo trivial dentro de plazo.

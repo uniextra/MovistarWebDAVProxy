@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chromedp/cdproto/input"
@@ -25,6 +26,7 @@ type LoginView struct {
 	mu       sync.Mutex                      // serializa la entrada para no mezclar eventos
 	// alwaysLogin: la pestaña ya se abre en el inicio de sesión (inicio aparte); no se la lleva a /login.
 	alwaysLogin bool
+	visto       *atomic.Int64 // opcional: cuándo se pidió la última captura (UnixNano)
 }
 
 // NewLoginView crea la vista sobre una pestaña fija.
@@ -43,6 +45,9 @@ func (v *LoginView) Handler(prefix string) http.Handler {
 }
 
 func (v *LoginView) serveScreen(w http.ResponseWriter, r *http.Request) {
+	if v.visto != nil {
+		v.visto.Store(time.Now().UnixNano())
+	}
 	tab, err := v.tab()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)

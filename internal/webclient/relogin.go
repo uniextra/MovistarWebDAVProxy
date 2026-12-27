@@ -28,7 +28,7 @@ type relogin struct {
 
 // ReloginView devuelve la vista remota del inicio de sesión aislado, para el panel.
 func (s *Session) ReloginView() *LoginView {
-	return &LoginView{tab: s.reloginTab, LoggedIn: s.reloginDone, alwaysLogin: true}
+	return &LoginView{tab: s.reloginTab, LoggedIn: s.reloginDone, alwaysLogin: true, visto: &s.reloginVisto}
 }
 
 // reloginDone indica si ya se adoptó una sesión nueva en los últimos 10 minutos (para la página).
