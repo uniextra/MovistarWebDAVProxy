@@ -2748,6 +2748,21 @@ func (c *Client) DownloadFileStreamRange(item MediaItem, offset int64) (io.ReadC
 	if errors.Is(err, ErrWAFBlocked) {
 		return nil, err
 	}
+	// Modo web: un 403 suele ser la sesión invalidada en el servidor de Movistar. El
+	// enlace firmado deja de valer y getMediaById devuelve el mismo. En vez de contestar
+	// 503 al momento, se espera a que la sesión se renueve y se reintenta.
+	if errors.Is(err, ErrDownloadForbidden) && c.waitWebSession(item.Name, offset) {
+		if f, ferr := c.GetMediaByID(item.ID); ferr == nil && f != nil && f.URL != "" {
+			c.storeFreshURL(item.ID, f.URL)
+			item.URL = f.URL
+		}
+		rc, rerr := c.downloadRange(item, offset)
+		if rerr == nil {
+			logger.Log("[SAPI] ✔ Descarga de '%s' (byte %d) recuperada tras renovar la sesión.", item.Name, offset)
+			return rc, nil
+		}
+		err = rerr
+	}
 	fresh, ferr := c.GetMediaByID(item.ID)
 	if ferr != nil || fresh == nil || fresh.URL == "" || fresh.URL == item.URL {
 		if listed != "" && listed != item.URL {
@@ -2764,6 +2779,67 @@ func (c *Client) DownloadFileStreamRange(item MediaItem, offset int64) (io.ReadC
 	c.storeFreshURL(item.ID, fresh.URL)
 	item.URL = fresh.URL
 	return c.downloadRange(item, offset)
+}
+
+// ErrDownloadForbidden: Movistar rechazó la descarga (403/401).
+var ErrDownloadForbidden = errors.New("descarga rechazada por Movistar")
+
+// webKicker lo implementa webclient.Session: despierta su renovación al momento.
+type webKicker interface{ Kick() }
+
+// sessionPoll es cada cuánto se mira si la sesión ha vuelto (variable para pruebas).
+var sessionPoll = 2 * time.Second
+
+// downloadSessionWait es cuánto espera una descarga con 403 a que la sesión web
+// se renueve (DOWNLOAD_SESSION_WAIT, por defecto 90s; "0" lo desactiva).
+func downloadSessionWait() time.Duration {
+	v := strings.TrimSpace(os.Getenv("DOWNLOAD_SESSION_WAIT"))
+	if v == "0" {
+		return 0
+	}
+	if d, err := time.ParseDuration(v); err == nil && d > 0 {
+		return d
+	}
+	return 90 * time.Second
+}
+
+// waitWebSession, tras un 403 en una descarga, pide a la sesión web que se
+// compruebe y, si está caída, espera a que se renueve. Devuelve true si la
+// sesión estaba caída y ha vuelto (merece la pena reintentar). Si la sesión
+// sigue válida, el 403 es por otra cosa y vuelve enseguida con false.
+func (c *Client) waitWebSession(name string, offset int64) bool {
+	c.mu.RLock()
+	ws := c.web
+	c.mu.RUnlock()
+	limit := downloadSessionWait()
+	if ws == nil || limit == 0 {
+		return false
+	}
+	k, ok := ws.(webKicker)
+	if !ok {
+		return false
+	}
+	k.Kick()
+	// Si se creía iniciada, Kick la comprueba con SAPI (hasta ~20 s); se da un
+	// margen corto para que la marque caída. Si sigue «iniciada», no es la sesión.
+	if ws.LoggedIn() {
+		confirm := time.Now().Add(4 * sessionPoll)
+		for ws.LoggedIn() && time.Now().Before(confirm) {
+			time.Sleep(sessionPoll)
+		}
+		if ws.LoggedIn() {
+			return false
+		}
+	}
+	logger.Log("[SAPI] ⏸ Descarga de '%s' (byte %d) en espera: la sesión web está caída; se reintenta en cuanto se renueve (máx. %s).", name, offset, limit)
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		time.Sleep(sessionPoll)
+		if ws.LoggedIn() {
+			return true
+		}
+	}
+	return false
 }
 
 // freshURL es una URL de descarga y cuándo se pidió.
@@ -2835,6 +2911,9 @@ func (c *Client) downloadRange(item MediaItem, offset int64) (io.ReadCloser, err
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			return nil, fmt.Errorf("download returned HTTP %d: %w", resp.StatusCode, ErrDownloadForbidden)
+		}
 		return nil, fmt.Errorf("download returned HTTP %d", resp.StatusCode)
 	}
 	// Un 200 a una petición con rango entregaría el archivo desde el principio

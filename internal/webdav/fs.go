@@ -874,7 +874,7 @@ func (mfs *MovistarFS) MaybeTriggerSync() {
 		return
 	}
 	cfg := client.GetConfig()
-	if cfg.RefreshToken == "" && cfg.AccessToken == "" && cfg.ValidationKey == "" {
+	if !client.WebMode() && cfg.RefreshToken == "" && cfg.AccessToken == "" && cfg.ValidationKey == "" {
 		return
 	}
 
@@ -904,11 +904,7 @@ func (mfs *MovistarFS) MaybeTriggerSync() {
 		if err != nil {
 			mfs.syncMu.Lock()
 			mfs.syncFailures++
-			factor := 1 << mfs.syncFailures
-			if factor > 15 {
-				factor = 15
-			}
-			backoff := interval * time.Duration(factor)
+			backoff := interval * time.Duration(SyncBackoffFactor(mfs.syncFailures))
 			mfs.nextSyncAllowed = time.Now().Add(backoff)
 			failures := mfs.syncFailures
 			mfs.syncMu.Unlock()
